@@ -1,0 +1,19 @@
+name: legacy-registry
+credentialsId: ""
+mavenConfig:
+  repositoryDomainName: https://nexus.example.invalid/repository
+  fullRepositoryUrl: https://nexus.example.invalid/repository
+  targetSnapshot: maven-snapshots
+  targetStaging: maven-staging
+  targetRelease: maven-releases
+  snapshotGroup: maven-snapshot-group
+  releaseGroup: maven-release-group
+dockerConfig:
+  snapshotUri: docker.example.invalid/snapshots
+  stagingUri: docker.example.invalid/staging
+  releaseUri: docker.example.invalid/releases
+  groupUri: docker.example.invalid/group
+  snapshotRepoName: docker-snapshots
+  stagingRepoName: docker-staging
+  releaseRepoName: docker-releases
+  groupName: docker-group

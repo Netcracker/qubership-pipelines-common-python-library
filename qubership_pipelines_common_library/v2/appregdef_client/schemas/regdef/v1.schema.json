@@ -1,0 +1,223 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "credentialsId": {
+      "type": "string"
+    },
+    "mavenConfig": {
+      "$ref": "#/definitions/MavenConfig"
+    },
+    "dockerConfig": {
+      "$ref": "#/definitions/DockerConfig"
+    },
+    "goConfig": {
+      "$ref": "#/definitions/GoConfig"
+    },
+    "rawConfig": {
+      "$ref": "#/definitions/RawConfig"
+    },
+    "npmConfig": {
+      "$ref": "#/definitions/NpmConfig"
+    },
+    "helmConfig": {
+      "$ref": "#/definitions/HelmConfig"
+    },
+    "helmAppConfig": {
+      "$ref": "#/definitions/HelmAppConfig"
+    }
+  },
+  "required": [
+    "name",
+    "credentialsId",
+    "mavenConfig",
+    "dockerConfig"
+  ],
+  "definitions": {
+    "mapString": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "DockerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotUri": {
+          "type": ["string", "null"]
+        },
+        "stagingUri": {
+          "type": ["string", "null"]
+        },
+        "releaseUri": {
+          "type": ["string", "null"]
+        },
+        "groupUri": {
+          "type": ["string", "null"]
+        },
+        "snapshotRepoName": {
+          "type": ["string", "null"]
+        },
+        "stagingRepoName": {
+          "type": ["string", "null"]
+        },
+        "releaseRepoName": {
+          "type": ["string", "null"]
+        },
+        "groupName": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": [
+        "groupName",
+        "groupUri",
+        "releaseRepoName",
+        "releaseUri",
+        "snapshotRepoName",
+        "snapshotUri",
+        "stagingRepoName",
+        "stagingUri"
+      ]
+    },
+    "MavenConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repositoryDomainName": {
+          "type": ["string", "null"]
+        },
+        "fullRepositoryUrl": {
+          "type": ["string", "null"]
+        },
+        "targetSnapshot": {
+          "type": ["string", "null"]
+        },
+        "targetStaging": {
+          "type": ["string", "null"]
+        },
+        "targetRelease": {
+          "type": ["string", "null"]
+        },
+        "snapshotGroup": {
+          "type": ["string", "null"]
+        },
+        "releaseGroup": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": [
+        "releaseGroup",
+        "repositoryDomainName",
+        "snapshotGroup",
+        "targetRelease",
+        "targetSnapshot",
+        "targetStaging"
+      ]
+    },
+    "GoConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goTargetSnapshot": {
+          "type": ["string", "null"]
+        },
+        "goTargetRelease": {
+          "type": ["string", "null"]
+        },
+        "goProxyRepository": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": [
+        "goTargetSnapshot",
+        "goTargetRelease",
+        "goProxyRepository"
+      ]
+    },
+    "RawConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rawTargetSnapshot": {
+          "type": ["string", "null"]
+        },
+        "rawTargetRelease": {
+          "type": ["string", "null"]
+        },
+        "rawTargetStaging": {
+          "type": ["string", "null"]
+        },
+        "rawTargetProxy": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": [
+        "rawTargetSnapshot",
+        "rawTargetRelease",
+        "rawTargetStaging",
+        "rawTargetProxy"
+      ]
+    },
+    "NpmConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "npmTargetSnapshot": {
+          "type": ["string", "null"]
+        },
+        "npmTargetRelease": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": [
+        "npmTargetSnapshot",
+        "npmTargetRelease"
+      ]
+    },
+    "HelmConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "helmTargetStaging": {
+          "type": ["string", "null"]
+        },
+        "helmTargetRelease": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": [
+        "helmTargetStaging",
+        "helmTargetRelease"
+      ]
+    },
+    "HelmAppConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "helmStagingRepoName": {
+          "type": ["string", "null"]
+        },
+        "helmReleaseRepoName": {
+          "type": ["string", "null"]
+        },
+        "helmGroupRepoName": {
+          "type": ["string", "null"]
+        },
+        "helmDevRepoName": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": [
+        "helmStagingRepoName",
+        "helmReleaseRepoName",
+        "helmGroupRepoName",
+        "helmDevRepoName"
+      ]
+    }
+  }
+}

@@ -44,9 +44,11 @@ class AwsCredentialsProvider(CloudCredentialsProvider):
                          region_name: str,
                          role_arn: str,
                          role_session_name: str | None = DEFAULT_ROLE_SESSION_NAME,
+                         session_token: str | None = None,
                          ):
         self.access_key = access_key
         self.secret_key = secret_key
+        self.session_token = session_token
         self.region_name = region_name
         self.role_arn = role_arn
         self.role_session_name = role_session_name
@@ -91,18 +93,33 @@ class AwsCredentialsProvider(CloudCredentialsProvider):
         else:
             raise ValueError("Need to initialize this provider with AuthType via .with_*auth_type* method first!")
 
+    @staticmethod
+    def _client(service_name: str, region_name: str, access_key: str, secret_key: str,
+                session_token: str | None = None):
+        return boto3.client(
+            service_name=service_name,
+            config=Config(region_name=region_name),
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            aws_session_token=session_token,
+        )
+
     def get_ecr_authorization_token(self) -> str:
         creds = self.get_credentials()
-        ecr_client = boto3.client(
-            service_name="ecr",
-            config=Config(region_name=self.region_name),
-            aws_access_key_id=creds["access_key"],
-            aws_secret_access_key=creds["secret_key"],
-            aws_session_token=creds["session_token"],
-        )
+        ecr_client = self._client("ecr", self.region_name, creds["access_key"], creds["secret_key"], creds["session_token"])
         ecr_authorization_token = ecr_client.get_authorization_token()
         ecr_authorization_data = ecr_authorization_token["authorizationData"][0]
         return ecr_authorization_data["authorizationToken"]
+
+    def get_codeartifact_authorization_token(self, domain: str) -> str:
+        """Return a CodeArtifact authorization token for the configured credentials and domain."""
+        creds = self.get_credentials()
+        codeartifact_client = self._client("codeartifact", self.region_name, creds["access_key"], creds["secret_key"], creds["session_token"],)
+        response = codeartifact_client.get_authorization_token(domain=domain)
+        token = response.get("authorizationToken")
+        if not token:
+            raise ValueError("CodeArtifact returned no authorization token")
+        return token
 
     def _get_direct_credentials(self) -> Credentials:
         return Credentials(
@@ -124,12 +141,7 @@ class AwsCredentialsProvider(CloudCredentialsProvider):
         )
 
     def _assume_role(self) -> dict:
-        sts_client = boto3.client(
-            service_name="sts",
-            config=Config(region_name=self.region_name),
-            aws_access_key_id=self.access_key,
-            aws_secret_access_key=self.secret_key,
-        )
+        sts_client = self._client("sts", self.region_name, self.access_key, self.secret_key, self.session_token)
         assumed = sts_client.assume_role(
             RoleArn=self.role_arn,
             RoleSessionName=self.role_session_name,

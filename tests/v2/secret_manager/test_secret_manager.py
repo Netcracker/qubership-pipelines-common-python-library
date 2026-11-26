@@ -6,6 +6,7 @@ from qubership_pipelines_common_library.v2.artifacts_finder.auth.hashicorp_vault
 from qubership_pipelines_common_library.v2.artifacts_finder.model.credentials import Credentials
 from qubership_pipelines_common_library.v2.secret_manager.model.secret_provider import SecretProvider
 from qubership_pipelines_common_library.v2.secret_manager.providers.hashicorp_vault import HashicorpVaultProvider
+from qubership_pipelines_common_library.v2.secret_manager.providers.openbao import OpenBaoProvider
 from qubership_pipelines_common_library.v2.secret_manager.secret_manager import SecretManager
 from qubership_pipelines_common_library.v2.secret_manager.providers.multi_store_provider import MultiStoreProvider
 
@@ -161,6 +162,16 @@ class TestHashicorpVaultProvider:
         assert provider._vault_client == mock_hvac_client
         mock_hvac_client.is_authenticated.assert_called_once()
 
+    def test_init_with_userpass_logs_in(self, mock_hvac_client):
+        creds = Credentials(username="reader", password="s3cret")
+        with patch("hvac.Client", return_value=mock_hvac_client) as client_class:
+            HashicorpVaultProvider(url="http://vault", credentials=creds)
+        assert "username" not in client_class.call_args.kwargs
+        assert "password" not in client_class.call_args.kwargs
+        mock_hvac_client.auth.userpass.login.assert_called_once_with(
+            username="reader", password="s3cret",
+        )
+
     def test_init_missing_url_raises(self):
         creds = Credentials(token="t")
         with patch.dict(os.environ, {}, clear=True):
@@ -306,6 +317,18 @@ class TestHashicorpVaultProvider:
             provider = HashicorpVaultProvider(url="http://vault", credentials=creds)
         with pytest.raises(Exception, match="not found"):
             provider.delete_secret("secret_v1/path#/nonexistent")
+
+
+class TestOpenBaoProvider:
+    def test_init_with_userpass_logs_in(self, mock_hvac_client):
+        creds = Credentials(username="reader", password="s3cret")
+        with patch("hvac.Client", return_value=mock_hvac_client) as client_class:
+            OpenBaoProvider(url="http://openbao", credentials=creds)
+        assert "username" not in client_class.call_args.kwargs
+        assert "password" not in client_class.call_args.kwargs
+        mock_hvac_client.auth.userpass.login.assert_called_once_with(
+            username="reader", password="s3cret",
+        )
 
 
 class TestHashicorpVaultCredentialsProvider:

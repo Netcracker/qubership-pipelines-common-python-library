@@ -23,6 +23,7 @@ class AzureCredentialsProvider(CloudCredentialsProvider):
                     client_id: str,
                     client_secret: str,
                     target_resource: str,
+                    extra_params: dict | None = None,
                     ):
         self.tenant_id = tenant_id
         self.client_id = client_id
@@ -35,6 +36,8 @@ class AzureCredentialsProvider(CloudCredentialsProvider):
             "client_secret": client_secret,
             "scope": f"{target_resource}/.default"
         }
+        if extra_params:
+            self._auth_data.update(extra_params)
         self._auth_type = self.AuthType.OAUTH2
         return self
 

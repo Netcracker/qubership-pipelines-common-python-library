@@ -99,6 +99,16 @@ class TestArtifactFinder:
         assert credentials.access_key == "test_assumed_access_key"
         assert credentials.secret_key == "test_assumed_secret_key"
 
+    @patch('boto3.client')
+    def test_codeartifact_authorization_token(self, boto_client_mock):
+        codeartifact_client = Mock()
+        boto_client_mock.return_value = codeartifact_client
+        codeartifact_client.get_authorization_token.return_value = {"authorizationToken": "test-token"}
+        cred_provider = AwsCredentialsProvider().with_direct_credentials(
+            access_key="test_access_key", secret_key="test_secret_key", region_name="eu-west-1")
+        assert cred_provider.get_codeartifact_authorization_token("my-domain") == "test-token"
+        codeartifact_client.get_authorization_token.assert_called_once_with(domain="my-domain")
+
     def test_select_latest_returns_payload_of_greatest_comparable(self):
         comparer = DefaultVersionComparer()
         candidates = [("1.0.0", "url-a"), ("2.0.0", "url-b"), ("1.5.0", "url-c")]

@@ -19,6 +19,7 @@ class GcpCredentialsProvider(CloudCredentialsProvider):
     audience: str
     scopes: list[str]
     subject_token_type: str
+    token_url: str
     _auth_type = None
 
     class AuthType(StrEnum):
@@ -42,11 +43,12 @@ class GcpCredentialsProvider(CloudCredentialsProvider):
         return self
 
     def with_oidc_creds(self,
-                        oidc_credential_source: dict,
-                        audience: str,
+                        oidc_credential_source: dict = None,
+                        audience: str = None,
                         oidc_token_file_path: str = None,
                         subject_token_type: str = DEFAULT_SUBJECT_TOKEN_TYPE,
                         scopes: list[str] = None,
+                        token_url: str = None,
                         ):
         if scopes is None:
             scopes = self.DEFAULT_SCOPES
@@ -55,7 +57,10 @@ class GcpCredentialsProvider(CloudCredentialsProvider):
         if oidc_token_file_path:
             self.oidc_credential_source = {"file": oidc_token_file_path}
         self.audience = audience
+        if subject_token_type is None:
+            subject_token_type = self.DEFAULT_SUBJECT_TOKEN_TYPE
         self.subject_token_type = subject_token_type
+        self.token_url = token_url
         self.validate_mandatory_attrs(["oidc_credential_source", "audience"])
         self._auth_type = self.AuthType.OIDC_CREDS
         return self
@@ -86,11 +91,13 @@ class GcpCredentialsProvider(CloudCredentialsProvider):
             )
         elif self._auth_type == self.AuthType.OIDC_CREDS:
             from google.auth import identity_pool
+            token_url = {"token_url": self.token_url} if self.token_url else {}
             google_creds = identity_pool.Credentials(
                 audience=self.audience,
                 subject_token_type=self.subject_token_type,
                 credential_source=self.oidc_credential_source,
                 scopes=self.scopes,
+                **token_url,
             )
         else:
             raise ValueError("Need to initialize this provider with AuthType via .with_*auth_type* method first!")
