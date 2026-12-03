@@ -24,12 +24,7 @@ class OpenBaoProvider(HashicorpVaultProvider):
                 raise Exception("Vault Address must be provided (via 'url' argument or BAO_ADDR env variable)")
             if not credentials:
                 raise Exception("Credentials object is mandatory")
-            if credentials.token:
-                self._vault_client = hvac.Client(url=openbao_addr, token=credentials.token, verify=verify, namespace=openbao_namespace)
-            elif credentials.username:
-                self._vault_client = hvac.Client(url=openbao_addr, username=credentials.username, password=credentials.password, verify=verify, namespace=openbao_namespace)
-            else:
-                raise Exception("Credentials object did not have any valid configurations")
+            self._vault_client = self._build_vault_client(openbao_addr, openbao_namespace, verify, credentials)
         else:
             self._vault_client = vault_client
 

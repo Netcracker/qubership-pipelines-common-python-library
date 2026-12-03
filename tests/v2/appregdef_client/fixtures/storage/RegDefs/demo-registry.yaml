@@ -1,0 +1,13 @@
+kind: RegistryDefinition
+version: v2
+name: demo-registry
+authConfig:
+  demo-auth:
+    provider: artifactory
+    authMethod: anonymous
+registries:
+  - artifactType: mavenDD
+    authConfig: demo-auth
+    repositories:
+      - type: release
+        url: https://example.invalid/maven-releases

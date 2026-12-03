@@ -27,17 +27,22 @@ class HashicorpVaultProvider(SecretProvider):
                 raise Exception("Vault Address must be provided (via 'url' argument or VAULT_ADDR env variable)")
             if not credentials:
                 raise Exception("Credentials object is mandatory")
-            if credentials.token:
-                self._vault_client = hvac.Client(url=vault_addr, token=credentials.token, verify=verify, namespace=vault_namespace)
-            elif credentials.username:
-                self._vault_client = hvac.Client(url=vault_addr, username=credentials.username, password=credentials.password, verify=verify, namespace=vault_namespace)
-            else:
-                raise Exception("Credentials object did not have any valid configurations")
+            self._vault_client = self._build_vault_client(vault_addr, vault_namespace, verify, credentials)
         else:
             self._vault_client = vault_client
 
         if not self._vault_client.is_authenticated():
             raise Exception("Vault Client is not authenticated")
+
+    @staticmethod
+    def _build_vault_client(address: str, namespace: str | None, verify: bool, credentials: Credentials) -> hvac.Client:
+        if credentials.token:
+            return hvac.Client(url=address, token=credentials.token, verify=verify, namespace=namespace)
+        if credentials.username:
+            client = hvac.Client(url=address, verify=verify, namespace=namespace)
+            client.auth.userpass.login(username=credentials.username, password=credentials.password)
+            return client
+        raise Exception("Credentials object did not have any valid configurations")
 
     def read_secret(self, path: str) -> str | None:
         secret_path_with_mount, frag = self.parse_vals_path(path)

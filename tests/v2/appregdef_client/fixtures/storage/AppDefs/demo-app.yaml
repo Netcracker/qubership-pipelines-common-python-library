@@ -1,0 +1,9 @@
+kind: ApplicationDefinition
+name: demo-app
+registryName: demo-registry
+groupId: com.example
+artifactId: demo-app
+supportParallelDeploy: false
+solutionDescriptor: false
+deployParameters: {}
+technicalConfigurationParameters: {}
