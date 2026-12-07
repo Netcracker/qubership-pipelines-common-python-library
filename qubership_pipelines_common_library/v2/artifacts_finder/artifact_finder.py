@@ -69,17 +69,19 @@ class ArtifactFinder:
         self.comparer = comparer if comparer is not None else DefaultVersionComparer()
 
     def find_artifact_urls(self, artifact_id: str = None, version: str = None, group_id: str = None,
-                           extension: str = "jar", artifact: Artifact = None, latest: bool = False) -> list[str]:
+                           extension: str = "jar", artifact: Artifact = None, latest: bool = False,
+                           repositories: str | list[str] = None) -> list[str]:
         """
         :param version: Supports asterisk-wildcard (e.g. "main-*-RELEASE")
         :param latest: Will try to determine and return only the latest version among all versions found when searching for wildcard-containing version
+        :param repositories: Ordered repository keys for direct URL resolution with exact coordinates. Only the Artifactory and Nexus providers use it.
         """
         if not artifact:
             artifact = Artifact(group_id=group_id, artifact_id=artifact_id, version=version, extension=extension)
         if not artifact.artifact_id or not artifact.version:
             raise Exception("Artifact 'artifact_id' and 'version' must be specified!")
         logging.debug(f"Searching for '{artifact.artifact_id}:{artifact.version}' in {self.provider.get_provider_name()}...")
-        return self.provider.search_artifacts(artifact=artifact, latest=latest, comparer=self.comparer).urls
+        return self.provider.search_artifacts(artifact=artifact, latest=latest, comparer=self.comparer, repositories=repositories).urls
 
     def download_artifact(self, resource_url: str, local_path: str | Path, artifact: Artifact = None):
         from qubership_pipelines_common_library.v1.utils.utils_file import UtilsFile

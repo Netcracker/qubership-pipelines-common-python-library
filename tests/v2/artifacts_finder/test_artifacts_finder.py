@@ -731,6 +731,26 @@ class TestDirectUrlResolution:
             "http://mock.artifactory/artifactory/libs-release-local/com/example/demo/1.0.0/demo-1.0.0.json"
         ]
 
+    @patch('requests.sessions.Session.head')
+    @patch('requests.sessions.Session.get')
+    def test_find_artifact_urls_accepts_repositories(self, session_get, session_head):
+        session_head.return_value = self._head()
+        finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(registry_url="http://mock.artifactory/artifactory"))
+
+        urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo", version="1.0.0", extension="json", repositories=["libs-release-local"])
+
+        assert urls == ["http://mock.artifactory/artifactory/libs-release-local/com/example/demo/1.0.0/demo-1.0.0.json"]
+        session_get.assert_not_called()
+
+    @patch('requests.sessions.Session.head')
+    def test_find_artifact_urls_repositories_override_provider_level(self, session_head):
+        session_head.return_value = self._head()
+        finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(registry_url="http://mock.artifactory/artifactory", repositories=["libs-release-local"]))
+
+        urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo", version="1.0.0", extension="json", repositories=["libs-staging-local"])
+
+        assert urls == ["http://mock.artifactory/artifactory/libs-staging-local/com/example/demo/1.0.0/demo-1.0.0.json"]
+
     @patch('requests.sessions.Session.get')
     def test_artifactory_search_reports_search_method(self, session_get):
         session_get.return_value = self._gavc_response("1.0.0")
@@ -862,3 +882,76 @@ class TestDirectUrlResolution:
 
         assert artifactory._content_bases[0].url == "http://mock.artifactory/artifactory/libs-release"
         assert nexus._content_bases[0].url == "https://mock.nexus.url/repository/maven-public"
+
+
+class TestArtifactoryLegacyResponse:
+    """Artifactory before 7.37.9 ignores `specific=true` and returns `uri`-only GAVC results."""
+
+    BASE = "https://artifactory.operations.example.org:443/artifactory"
+
+    @staticmethod
+    def _response(*uris):
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {"results": [{"uri": uri} for uri in uris]}
+        return response
+
+    @patch('requests.sessions.Session.get')
+    def test_exact_version_derives_download_url(self, session_get):
+        version = "evergreen-20260317.104731-1-RELEASE"
+        directory = f"{self.BASE}/api/storage/libs-release-local/com/example/cloud/someorg/sd/devops/someorg-devops-pipelines/{version}"
+        name = f"someorg-devops-pipelines-{version}"
+        session_get.return_value = self._response(
+            f"{directory}/{name}.json",
+            f"{directory}/{name}.yaml",
+            f"{directory}/{name}.pom",
+        )
+        provider = ArtifactoryProvider(registry_url=self.BASE)
+
+        result = provider.search_artifacts(Artifact(
+            group_id="com.example.cloud.someorg.sd.devops",
+            artifact_id="someorg-devops-pipelines", version=version, extension="json"))
+
+        expected = f"{self.BASE}/libs-release-local/com/example/cloud/someorg/sd/devops/someorg-devops-pipelines/{version}/{name}.json"
+        assert result.urls == [expected]
+
+    @patch('requests.sessions.Session.get')
+    def test_wildcard_derives_version_from_url(self, session_get):
+        base = f"{self.BASE}/libs-release-local/com/example/test-component"
+        versions = ["master-5.0.0-RELEASE", "master-6.0.0-RELEASE", "dev-6.0.0-RELEASE"]
+        session_get.return_value = self._response(
+            *(f"{base}/{version}/test-component-{version}.yaml" for version in versions))
+        finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(registry_url=self.BASE))
+
+        urls = finder.find_artifact_urls(artifact_id="test-component", version="master-*-RELEASE",
+                                         extension="yaml")
+        assert urls == [f"{base}/{version}/test-component-{version}.yaml" for version in ("master-5.0.0-RELEASE", "master-6.0.0-RELEASE")]
+
+        latest = finder.find_artifact_urls(artifact_id="test-component", version="master-*-RELEASE", extension="yaml", latest=True)
+        assert latest == [f"{base}/master-6.0.0-RELEASE/test-component-master-6.0.0-RELEASE.yaml"]
+
+    @patch('requests.sessions.Session.get')
+    def test_artifact_path_may_contain_api_storage(self, session_get):
+        version = "1.0.0"
+        session_get.return_value = self._response(
+            f"{self.BASE}/api/storage/libs-release-local/api/storage/edge/{version}/edge-{version}.json")
+        provider = ArtifactoryProvider(registry_url=self.BASE)
+
+        result = provider.search_artifacts(Artifact(group_id="api.storage", artifact_id="edge", version=version, extension="json"))
+
+        assert result.urls == [f"{self.BASE}/libs-release-local/api/storage/edge/{version}/edge-{version}.json"]
+
+    @patch('requests.sessions.Session.get')
+    def test_timestamped_snapshot_matches_derived_url_suffix(self, session_get):
+        base = f"{self.BASE}/libs-snapshot-local/com/example/demo/1.0.0-SNAPSHOT"
+        session_get.return_value = self._response(
+            f"{base}/demo-1.0.0-20240101.120000-1.json",
+            f"{base}/demo-1.0.0-20231231.235959-1.json",
+        )
+        provider = ArtifactoryProvider(registry_url=self.BASE)
+
+        result = provider.search_artifacts(Artifact(
+            group_id="com.example", artifact_id="demo",
+            version="1.0.0-20240101.120000-1", extension="json"))
+
+        assert result.urls == [f"{base}/demo-1.0.0-20240101.120000-1.json"]
