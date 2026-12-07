@@ -61,9 +61,10 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         }
         results = self._gavc_search(search_params, artifact.artifact_id)
         download_urls = [
-            result["downloadUri"] for result in results
-            if result["ext"] == artifact.extension
-            and (not is_timestamped_snapshot or result["downloadUri"].endswith(f"{artifact.version}.{artifact.extension}"))
+            download_url
+            for download_url, extension, _ in (self._gavc_result_details(result) for result in results)
+            if extension == artifact.extension
+            and (not is_timestamped_snapshot or download_url.endswith(f"{artifact.version}.{artifact.extension}"))
         ]
         if artifact.is_snapshot():
             download_urls = ArtifactFinderUtils.resolve_snapshot_versions(artifact=artifact, download_urls=download_urls, provider=self)
@@ -86,8 +87,9 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         # client-side pattern guard
         version_pattern = ArtifactFinderUtils.wildcard_to_regex(artifact.version)
         download_urls = [
-            result["downloadUri"] for result in results
-            if result["ext"] == artifact.extension and version_pattern.fullmatch(result["version"])
+            download_url
+            for download_url, extension, version in (self._gavc_result_details(result) for result in results)
+            if extension == artifact.extension and version_pattern.fullmatch(version)
         ]
         if latest:
             latest_url = ArtifactFinderUtils.select_latest([(url.rsplit("/", 1)[-1], url) for url in download_urls], comparer)
@@ -104,3 +106,18 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         if response.status_code != 200:
             raise ArtifactProviderError(f"Could not find '{artifact_id}' - {self._describe_http_response(response, 'GET', search_api_url, search_params)}", status_code=response.status_code)
         return response.json().get("results", [])
+
+    @staticmethod
+    def _gavc_result_details(result: dict) -> tuple[str, str | None, str]:
+        """Returns the download URL, extension, and version from a GAVC result entry.
+
+        Artifactory versions before 7.37.9 ignore the `specific` parameter and return only a `uri`
+        pointing at the file-info endpoint; the missing fields are derived from it.
+        """
+        download_url = result.get("downloadUri")
+        if not download_url:
+            download_url = result["uri"].replace("/api/storage/", "/", 1)
+        filename = download_url.rsplit("/", 1)[-1]
+        extension = result.get("ext") or (filename.rsplit(".", 1)[-1] if "." in filename else None)
+        version = result.get("version") or download_url.rsplit("/", 2)[-2]
+        return download_url, extension, version
