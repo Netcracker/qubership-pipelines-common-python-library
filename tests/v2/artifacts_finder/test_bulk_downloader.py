@@ -107,6 +107,17 @@ def register(provider: FakeProvider, *artifacts: Artifact, urls: list[str] = Non
         provider.results[(item.artifact_id, item.version)] = urls if urls is not None else [url_for(item)]
 
 
+def assert_single_download_and_skip(provider: FakeProvider, report: BulkDownloadReport) -> list[BulkDownloadStatus]:
+    statuses = [result.status for result in report.results]
+    assert statuses.count(BulkDownloadStatus.DOWNLOADED) == 1
+    assert statuses.count(BulkDownloadStatus.SKIPPED) == 1
+    skipped = next(result for result in report.results if result.status == BulkDownloadStatus.SKIPPED)
+    assert "already used by request #" in skipped.error
+    assert report.status is BulkDownloadReportStatus.SUCCESS
+    assert len(provider.download_calls) == 1
+    return statuses
+
+
 class TestBulkDownload:
 
     def test_downloads_all_artifacts_and_reports_counts(self, tmp_path):
@@ -260,12 +271,7 @@ class TestBulkDownload:
         report = asyncio.run(finder_with(provider).download_artifacts(
             [ArtifactRequest(one), ArtifactRequest(one)], tmp_path, max_workers=2))
 
-        statuses = [result.status for result in report.results]
-        assert statuses.count(BulkDownloadStatus.DOWNLOADED) == 1
-        assert statuses.count(BulkDownloadStatus.FAILED) == 1
-        failed = next(result for result in report.results if result.status == BulkDownloadStatus.FAILED)
-        assert "already used by request #" in failed.error
-        assert len(provider.download_calls) == 1
+        assert_single_download_and_skip(provider, report)
 
     def test_duplicate_explicit_download_paths_download_once(self, tmp_path):
         provider = FakeProvider()
@@ -276,9 +282,7 @@ class TestBulkDownload:
 
         report = asyncio.run(finder_with(provider).download_artifacts(requests, tmp_path, max_workers=2))
 
-        statuses = [result.status for result in report.results]
-        assert statuses.count(BulkDownloadStatus.DOWNLOADED) == 1
-        assert statuses.count(BulkDownloadStatus.FAILED) == 1
+        statuses = assert_single_download_and_skip(provider, report)
         winner = statuses.index(BulkDownloadStatus.DOWNLOADED)
         loser = 1 - winner
         assert f"request #{winner + 1}" in report.results[loser].error
@@ -498,24 +502,17 @@ class TestBulkFailfast:
         assert "downloaded:" not in message
         assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
-    def test_failfast_raises_after_duplicate_target_is_claimed(self, tmp_path):
+    def test_failfast_does_not_stop_on_duplicate_target(self, tmp_path):
         provider = FakeProvider()
         one, two = artifact("one"), artifact("two")
         register(provider, one, two)
         requests_list = [ArtifactRequest(one, download_path="shared.json"),
                          ArtifactRequest(two, download_path="shared.json")]
 
-        with pytest.raises(BulkArtifactDownloadError) as ex:
-            asyncio.run(finder_with(provider).download_artifacts(
-                requests_list, tmp_path, failfast=True, max_workers=2))
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            requests_list, tmp_path, failfast=True, max_workers=2))
 
-        report = ex.value.report
-        statuses = [result.status for result in report.results]
-        assert statuses.count(BulkDownloadStatus.DOWNLOADED) == 1
-        assert statuses.count(BulkDownloadStatus.FAILED) == 1
-        assert len(provider.download_calls) == 1
-        failed = next(result for result in report.results if result.status == BulkDownloadStatus.FAILED)
-        assert "already used by request #" in failed.error
+        assert_single_download_and_skip(provider, report)
 
 
 class TestMultipleProvidersBulk:
@@ -713,9 +710,13 @@ class TestProviderSessionsAndFilenames:
         provider = FakeProvider()
 
         assert provider._session.adapters["https://"].max_retries.total == 0
-        assert provider.timeout is None
 
-    def test_retry_policy_is_applied_and_sets_default_timeout(self):
+    def test_default_timeout_applies_without_retries(self):
+        provider = FakeProvider()
+
+        assert provider.timeout == ArtifactProvider.DEFAULT_TIMEOUT
+
+    def test_retry_policy_is_applied_with_default_timeout(self):
         provider = FakeProvider(params={"max_retries": 2})
 
         retry = provider._session.adapters["https://"].max_retries
@@ -731,7 +732,12 @@ class TestProviderSessionsAndFilenames:
         assert retry.allowed_methods == frozenset({"GET", "HEAD"})
         assert retry.respect_retry_after_header is True
         assert retry.raise_on_status is False
-        assert provider.timeout == 30.0
+        assert provider.timeout == ArtifactProvider.DEFAULT_TIMEOUT
+
+    def test_explicit_timeout_wins_over_default(self):
+        provider = FakeProvider(params={"timeout": 5})
+
+        assert provider.timeout == 5
 
     def test_explicit_timeout_wins_when_retries_are_enabled(self):
         provider = FakeProvider(params={"max_retries": 2, "timeout": 5})
@@ -753,11 +759,11 @@ class TestProviderSessionsAndFilenames:
 
         config = boto_client.call_args.kwargs["config"]
         assert config.retries == {"total_max_attempts": 3, "mode": "standard"}
-        assert config.connect_timeout == 30.0
-        assert config.read_timeout == 30.0
+        assert config.connect_timeout == ArtifactProvider.DEFAULT_TIMEOUT
+        assert config.read_timeout == ArtifactProvider.DEFAULT_TIMEOUT
 
     @patch('qubership_pipelines_common_library.v2.artifacts_finder.providers.aws_code_artifact.boto3.client')
-    def test_aws_client_keeps_sdk_retry_defaults_when_retries_are_disabled(self, boto_client):
+    def test_aws_client_disables_sdk_retries_and_applies_default_timeout(self, boto_client):
         credentials = Credentials(
             region_name="us-east-1", access_key="key", secret_key="secret", session_token="token")
 
@@ -765,11 +771,11 @@ class TestProviderSessionsAndFilenames:
 
         config = boto_client.call_args.kwargs["config"]
         assert config.retries == {"total_max_attempts": 1, "mode": "standard"}
-        assert config.connect_timeout == 60
-        assert config.read_timeout == 60
+        assert config.connect_timeout == ArtifactProvider.DEFAULT_TIMEOUT
+        assert config.read_timeout == ArtifactProvider.DEFAULT_TIMEOUT
 
     @patch('google.cloud.artifactregistry_v1.ArtifactRegistryClient')
-    def test_gcp_grpc_disables_sdk_retries_when_retries_are_disabled(self, client_class):
+    def test_gcp_grpc_disables_sdk_retries_and_applies_default_timeout(self, client_class):
         provider = GcpArtifactRegistryProvider(
             credentials=Credentials(google_credentials_object=Mock()), project="project",
             region_name="us", repository="repo")
@@ -778,7 +784,7 @@ class TestProviderSessionsAndFilenames:
 
         kwargs = client_class.return_value.list_files.call_args.kwargs
         assert kwargs["retry"] is None
-        assert "timeout" not in kwargs
+        assert kwargs["timeout"] == ArtifactProvider.DEFAULT_TIMEOUT
 
     @patch('google.cloud.artifactregistry_v1.ArtifactRegistryClient')
     def test_gcp_grpc_calls_use_retry_policy_and_timeout(self, client_class):
@@ -789,7 +795,7 @@ class TestProviderSessionsAndFilenames:
         provider._list_files("parent", "filter")
 
         kwargs = client_class.return_value.list_files.call_args.kwargs
-        assert kwargs["timeout"] == 30.0
+        assert kwargs["timeout"] == ArtifactProvider.DEFAULT_TIMEOUT
         policy = kwargs["retry"]
         assert policy._predicate(google_exceptions.ServiceUnavailable("unavailable")) is True
         assert policy._predicate(google_exceptions.ServiceUnavailable("unavailable")) is True

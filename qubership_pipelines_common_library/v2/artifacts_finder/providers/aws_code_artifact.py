@@ -27,12 +27,11 @@ class AwsCodeArtifactProvider(ArtifactProvider):
             "region_name": credentials.region_name,
             "retries": {"total_max_attempts": self._max_retries + 1, "mode": "standard"},
         }
-        if self._max_retries > 0:
-            connect_timeout, read_timeout = self._timeout_pair()
-            config_kwargs.update({
-                "connect_timeout": connect_timeout,
-                "read_timeout": read_timeout,
-            })
+        connect_timeout, read_timeout = self._timeout_pair()
+        config_kwargs.update({
+            "connect_timeout": connect_timeout,
+            "read_timeout": read_timeout,
+        })
         self._aws_client = boto3.client(
             service_name='codeartifact',
             config=Config(**config_kwargs),

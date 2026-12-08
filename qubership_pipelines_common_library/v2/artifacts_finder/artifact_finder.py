@@ -29,9 +29,9 @@ class ArtifactFinder:
     repositories where search does not return uncached artifacts.
 
     A provider's `params` may set `max_retries` (default 0) to retry transient connection and server failures. A value
-    of 0 disables retries, including the SDK defaults for AWS and GCP. When it is positive and `timeout` is unset, the
-    provider uses a 30-second timeout. Requests-based providers retry GET and HEAD requests on 408, 429, 500, 502,
-    503, and 504 and on connection and read errors; AWS and GCP use their SDK retry handling.
+    of 0 disables retries, including the SDK defaults for AWS and GCP. Requests time out after 30 seconds unless
+    `timeout` is set. Requests-based providers retry GET and HEAD requests on 408, 500, 502, 503, and 504 and on
+    connection and read errors; AWS and GCP use their SDK retry handling.
 
     Provides different auth methods for Cloud Providers, implementing `CloudCredentialsProvider` interface
 
@@ -104,7 +104,7 @@ class ArtifactFinder:
         ``repositories`` is the default for ArtifactRequests that set none; it only affects the Artifactory and Nexus
         providers, where it enables direct URL resolution. Files are saved into ``download_dir`` under the file name
         from the resolved URL, unless the request sets ``download_path``. If two requests resolve to the same target
-        file, the first worker to claim it downloads and the other fails.
+        file, the first worker to claim it downloads and the other is skipped.
 
         With ``failfast=True``, the first artifact that is not found or fails stops new work; calls already running
         finish, the rest are marked skipped, the report is logged, and ``BulkArtifactDownloadError`` carrying the

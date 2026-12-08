@@ -1,5 +1,7 @@
 import logging
 
+import requests
+
 from qubership_pipelines_common_library.v1.execution.exec_command import ExecutionCommand
 from qubership_pipelines_common_library.v1.utils.utils_dictionary import UtilsDictionary
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
@@ -197,6 +199,20 @@ class ArtifactFinderUtils:
         return ArtifactFinder(artifact_provider=provider)
 
     @staticmethod
+    def fetch_snapshot_metadata(session, metadata_url: str, timeout) -> bytes | None:
+        """Return the body of a repository's `maven-metadata.xml`, or None when the request fails."""
+        try:
+            response = session.get(metadata_url, timeout=timeout, allow_redirects=True)
+        except requests.RequestException as e:
+            logging.warning("Could not read snapshot metadata '%s': %s", metadata_url, e)
+            return None
+        if response.status_code != 200:
+            level = logging.DEBUG if response.status_code == 404 else logging.WARNING
+            logging.log(level, "Could not read snapshot metadata '%s': HTTP %s", metadata_url, response.status_code)
+            return None
+        return response.content
+
+    @staticmethod
     def resolve_snapshot_versions(artifact: Artifact, download_urls: list, provider) -> list[str]:
         base_urls = {}
         for url in download_urls:
@@ -209,10 +225,10 @@ class ArtifactFinderUtils:
         result = []
         for base_url in base_urls.values():
             metadata_url = f"{base_url}/maven-metadata.xml"
-            metadata_response = provider.get_session().get(url=metadata_url, timeout=provider.timeout)
-            if metadata_response.status_code != 200:
-                raise provider._http_error(metadata_response, "GET", metadata_url)
-            resolved_version = ArtifactFinderUtils.resolve_snapshot_version_from_metadata(metadata_response.content, base_version, artifact.extension)
+            metadata_content = ArtifactFinderUtils.fetch_snapshot_metadata(provider.get_session(), metadata_url, provider.timeout)
+            if metadata_content is None:
+                continue
+            resolved_version = ArtifactFinderUtils.resolve_snapshot_version_from_metadata(metadata_content, base_version, artifact.extension)
             if not resolved_version:
                 logging.warning(f"Could not resolve snapshot version in '{metadata_url}'")
                 continue

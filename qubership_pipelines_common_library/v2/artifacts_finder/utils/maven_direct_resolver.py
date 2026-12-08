@@ -34,7 +34,7 @@ class MavenDirectResolver:
         for base in bases:
             url = self._resolve_in_repository(artifact, base.url)
             if not url and base.fallback_url:
-                url = self._resolve_in_repository(artifact, base.fallback_url, reject_html=True)
+                url = self._resolve_in_repository(artifact, base.fallback_url, reject_html=True, resolve_snapshot=False)
             if url:
                 urls.append(url)
         return ArtifactFinderUtils.deduplicate(urls)
@@ -45,21 +45,22 @@ class MavenDirectResolver:
             return None
         return self.resolve(artifact, bases) or None
 
-    def _resolve_in_repository(self, artifact: Artifact, base_url: str, reject_html: bool = False) -> str | None:
+    def _resolve_in_repository(self, artifact: Artifact, base_url: str, reject_html: bool = False, resolve_snapshot: bool = True) -> str | None:
         artifact_base = f"{base_url.rstrip('/')}/{artifact.group_id.replace('.', '/')}/{artifact.artifact_id}"
-        for candidate in self._candidate_urls(artifact, artifact_base):
+        for candidate in self._candidate_urls(artifact, artifact_base, resolve_snapshot):
             if self._exists(candidate, reject_html=reject_html):
                 logging.info(f"Found artifact at direct URL: {candidate}")
                 return candidate
         return None
 
-    def _candidate_urls(self, artifact: Artifact, artifact_base: str) -> list[str]:
+    def _candidate_urls(self, artifact: Artifact, artifact_base: str, resolve_snapshot: bool = True) -> list[str]:
         artifact_id, version, extension = artifact.artifact_id, artifact.version, artifact.extension
         if artifact.is_snapshot():
             candidates = []
-            resolved_version = self._resolve_snapshot_value(artifact, artifact_base)
-            if resolved_version:
-                candidates.append(f"{artifact_base}/{version}/{artifact_id}-{resolved_version}.{extension}")
+            if resolve_snapshot:
+                resolved_version = self._resolve_snapshot_value(artifact, artifact_base)
+                if resolved_version:
+                    candidates.append(f"{artifact_base}/{version}/{artifact_id}-{resolved_version}.{extension}")
             candidates.append(f"{artifact_base}/{version}/{artifact_id}-{version}.{extension}")
             return candidates
         snapshot_base_version = artifact.snapshot_base_version()
@@ -75,16 +76,10 @@ class MavenDirectResolver:
         if not base_version:
             return None
         metadata_url = f"{artifact_base}/{artifact.version}/maven-metadata.xml"
-        try:
-            response = self._session.get(metadata_url, timeout=self._timeout, allow_redirects=True)
-        except requests.RequestException as e:
-            logging.warning(f"Could not read snapshot metadata '{metadata_url}': {e}")
+        metadata_content = ArtifactFinderUtils.fetch_snapshot_metadata(self._session, metadata_url, self._timeout)
+        if metadata_content is None:
             return None
-        if response.status_code != 200:
-            level = logging.DEBUG if response.status_code == 404 else logging.WARNING
-            logging.log(level, f"Could not read snapshot metadata '{metadata_url}': HTTP {response.status_code}")
-            return None
-        return ArtifactFinderUtils.resolve_snapshot_version_from_metadata(response.content, base_version, artifact.extension)
+        return ArtifactFinderUtils.resolve_snapshot_version_from_metadata(metadata_content, base_version, artifact.extension)
 
     def _exists(self, url: str, reject_html: bool = False) -> bool:
         response = None
@@ -155,4 +150,10 @@ class MavenDirectResolutionMixin:
         return resolver
 
     def _resolve_direct_urls(self, artifact: Artifact, repositories: str | list[str] | None) -> list[str] | None:
-        return self._get_direct_resolver().resolve_if_applicable(artifact, self._content_bases_for(repositories))
+        bases = self._content_bases_for(repositories)
+        urls = self._get_direct_resolver().resolve_if_applicable(artifact, bases)
+        if urls:
+            return urls
+        if bases and MavenDirectResolver.is_applicable(artifact):
+            logging.warning("No direct URL for '%s:%s' in the configured repositories; the search API queries every repository and may return a match from one that was not requested", artifact.artifact_id, artifact.version)
+        return None

@@ -67,12 +67,11 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
 
     def _build_content_bases(self, keys: list[str]) -> list[RepositoryContentBase]:
         root = self.registry_url.rstrip("/")
-        #host_root = root.removesuffix("/repository")
+        host_root = root.removesuffix("/repository")
         content_root = root if root.endswith("/repository") else f"{root}/repository"
         # Legacy fallback for older Nexus instances where the normal content index is unavailable.
-        #browse_root = f"{host_root}/service/rest/repository/browse"
-        #return [RepositoryContentBase(url=f"{content_root}/{key}", fallback_url=f"{browse_root}/{key}") for key in keys]
-        return [RepositoryContentBase(url=f"{content_root}/{key}") for key in keys]
+        browse_root = f"{host_root}/service/rest/repository/browse"
+        return [RepositoryContentBase(url=f"{content_root}/{key}", fallback_url=f"{browse_root}/{key}") for key in keys]
 
     def _search_wildcard_versions(self, artifact: Artifact, latest: bool = False, comparer=None) -> list[str]:
         search_params = self._base_search_params(artifact)

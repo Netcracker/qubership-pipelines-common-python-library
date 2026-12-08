@@ -464,7 +464,7 @@ class TestArtifactFinder:
         # maven-metadata.xml is also read through the virtual repository, not from its upstream
         authorized_session.get.assert_called_once_with(
             url="https://us-maven.pkg.dev/proj/virtual-repo/com/example/test-component/1.0-SNAPSHOT/maven-metadata.xml",
-            timeout=None,
+            timeout=ArtifactProvider.DEFAULT_TIMEOUT,
         )
 
     def test_deduplicate_keeps_original_order(self):
@@ -674,16 +674,18 @@ class TestDirectUrlResolution:
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
-    def test_provider_without_repositories_uses_search(self, session_get, session_head):
+    def test_provider_without_repositories_uses_search(self, session_get, session_head, caplog):
         session_get.return_value = self._gavc_response("1.0.0")
         finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(
             registry_url="http://mock.artifactory/artifactory"))
 
-        urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
-                                         version="1.0.0", extension="json")
+        with caplog.at_level("WARNING"):
+            urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
+                                             version="1.0.0", extension="json")
 
         assert urls == ["https://search.example.com/1.0.0/demo-1.0.0.json"]
         session_head.assert_not_called()
+        assert "No direct URL" not in caplog.text
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
@@ -714,7 +716,7 @@ class TestDirectUrlResolution:
         session_get.assert_not_called()
         session_head.assert_called_once_with(
             "http://mock.artifactory/artifactory/libs-release-local/com/example/demo/1.0.0/demo-1.0.0.json",
-            timeout=None, allow_redirects=True,
+            timeout=ArtifactProvider.DEFAULT_TIMEOUT, allow_redirects=True,
         )
 
     @patch('requests.sessions.Session.head')
@@ -764,16 +766,19 @@ class TestDirectUrlResolution:
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
-    def test_direct_miss_falls_back_to_search(self, session_get, session_head):
+    def test_direct_miss_falls_back_to_search(self, session_get, session_head, caplog):
         session_head.return_value = self._head(status_code=404)
         session_get.return_value = self._gavc_response("1.0.0")
         finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(
             registry_url="http://mock.artifactory/artifactory", repositories=["libs-release-local"]))
 
-        urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
-                                         version="1.0.0", extension="json")
+        with caplog.at_level("WARNING"):
+            urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
+                                             version="1.0.0", extension="json")
 
         assert urls == ["https://search.example.com/1.0.0/demo-1.0.0.json"]
+        assert "No direct URL for 'demo:1.0.0' in the configured repositories" in caplog.text
+        assert "may return a match from one that was not requested" in caplog.text
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
@@ -794,35 +799,45 @@ class TestDirectUrlResolution:
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
-    def test_nexus_repository_suffix_falls_back_to_search_after_direct_miss(self, session_get, session_head):
+    def test_nexus_repository_suffix_falls_back_to_search_after_direct_miss(self, session_get, session_head, caplog):
         session_head.return_value = self._head(status_code=404)
         session_get.return_value = self._nexus_empty_search_response()
         finder = ArtifactFinder(artifact_provider=NexusProvider(
             registry_url="https://mock.nexus.url/repository", repositories=["maven-public"]))
 
-        urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
-                                         version="1.0.0", extension="json")
+        with caplog.at_level("WARNING"):
+            urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
+                                             version="1.0.0", extension="json")
 
         assert urls == []
-        session_head.assert_called_once_with(
+        session_head.assert_any_call(
             "https://mock.nexus.url/repository/maven-public/com/example/demo/1.0.0/demo-1.0.0.json",
-            timeout=None, allow_redirects=True)
+            timeout=ArtifactProvider.DEFAULT_TIMEOUT, allow_redirects=True)
+        session_head.assert_any_call(
+            "https://mock.nexus.url/service/rest/repository/browse/maven-public/com/example/demo/1.0.0/demo-1.0.0.json",
+            timeout=ArtifactProvider.DEFAULT_TIMEOUT, allow_redirects=True)
+        assert "No direct URL for 'demo:1.0.0' in the configured repositories" in caplog.text
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
-    def test_nexus_root_registry_falls_back_to_search_after_direct_miss(self, session_get, session_head):
+    def test_nexus_root_registry_falls_back_to_search_after_direct_miss(self, session_get, session_head, caplog):
         session_head.return_value = self._head(status_code=404)
         session_get.return_value = self._nexus_empty_search_response()
         finder = ArtifactFinder(artifact_provider=NexusProvider(
             registry_url="https://mock.nexus.url", repositories=["maven-public"]))
 
-        urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
-                                         version="1.0.0", extension="json")
+        with caplog.at_level("WARNING"):
+            urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
+                                             version="1.0.0", extension="json")
 
         assert urls == []
-        session_head.assert_called_once_with(
+        session_head.assert_any_call(
             "https://mock.nexus.url/repository/maven-public/com/example/demo/1.0.0/demo-1.0.0.json",
-            timeout=None, allow_redirects=True)
+            timeout=ArtifactProvider.DEFAULT_TIMEOUT, allow_redirects=True)
+        session_head.assert_any_call(
+            "https://mock.nexus.url/service/rest/repository/browse/maven-public/com/example/demo/1.0.0/demo-1.0.0.json",
+            timeout=ArtifactProvider.DEFAULT_TIMEOUT, allow_redirects=True)
+        assert "No direct URL for 'demo:1.0.0' in the configured repositories" in caplog.text
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
@@ -839,6 +854,11 @@ class TestDirectUrlResolution:
                                          version="1.0.0", extension="json")
 
         assert urls == []
+        assert session_head.call_count == 2
+        session_head.assert_any_call(
+            "https://mock.nexus.url/service/rest/repository/browse/maven-public/com/example/demo/1.0.0/demo-1.0.0.json",
+            timeout=ArtifactProvider.DEFAULT_TIMEOUT, allow_redirects=True)
+        session_get.assert_called_once()
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
