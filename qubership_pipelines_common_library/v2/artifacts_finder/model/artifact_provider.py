@@ -28,8 +28,8 @@ class ArtifactProvider(ABC):
     """Base class for all artifact providers.
 
     Provider ``params`` may set ``timeout`` in seconds, ``verify``, ``pool_connections``, ``pool_maxsize``, and
-    ``max_retries``. A positive ``max_retries`` enables retries for transient connection and server failures and sets
-    ``timeout`` to 30 seconds when the caller leaves it unset. A value of 0 disables retries.
+    ``max_retries``. Requests time out after 30 seconds when ``timeout`` is unset. A positive ``max_retries`` enables
+    retries for transient connection and server failures; a value of 0 disables retries.
     """
 
     DEFAULT_POOL_CONNECTIONS = 10
@@ -49,7 +49,7 @@ class ArtifactProvider(ABC):
         self._session.verify = self.params.get('verify', True)
         self._max_retries = max(0, int(self.params.get("max_retries", 0) or 0))
         self.timeout = self.params.get('timeout', None)
-        if self.timeout is None and self._max_retries > 0:
+        if self.timeout is None:
             self.timeout = self.DEFAULT_TIMEOUT
         self._thread_local = threading.local()
         self._pool_connections = max(1, int(self.params.get("pool_connections", self.DEFAULT_POOL_CONNECTIONS)))

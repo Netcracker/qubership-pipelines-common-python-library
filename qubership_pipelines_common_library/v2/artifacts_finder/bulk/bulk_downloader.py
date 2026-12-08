@@ -75,8 +75,8 @@ class BulkArtifactDownloader:
     Each worker resolves its request and downloads the first match immediately, so resolution and download of
     different artifacts overlap. Providers are tried in the order configured on the finder; the winning provider
     downloads its own URL. If two requests resolve to the same target, the first worker to claim it downloads and the
-    other fails. With failfast, the first failed or not-found result stops new submissions; in-flight workers finish,
-    including their downloads, and the remaining requests are marked skipped.
+    other is skipped. With failfast, the first failed or not-found result stops new submissions; in-flight workers
+    finish, including their downloads, and the remaining requests are marked skipped.
     """
 
     def __init__(self, finder, download_dir: str | Path, repositories: str | list[str] = None,
@@ -164,7 +164,7 @@ class BulkArtifactDownloader:
                 owner = state.claimed.get(key)
                 if owner is not None:
                     return self._with_timing(BulkDownloadResult(
-                        request=request, status=BulkDownloadStatus.FAILED, match_count=match_count,
+                        request=request, status=BulkDownloadStatus.SKIPPED, match_count=match_count,
                         resolved_url=url, error=f"Target path '{target}' is already used by request #{owner + 1}",
                         provider_name=provider_name), search_duration, resolution.method)
                 state.claimed[key] = index
@@ -272,7 +272,7 @@ class BulkArtifactDownloader:
 
     @staticmethod
     def _result_failed(result: BulkDownloadResult) -> bool:
-        return result.status != BulkDownloadStatus.DOWNLOADED
+        return not result.succeeded
 
     def _mark_skipped(self, requests: list[ArtifactRequest], results: list):
         for index, result in enumerate(results):
@@ -300,15 +300,15 @@ class BulkArtifactDownloader:
     @staticmethod
     def _log_report(report: BulkDownloadReport):
         lines = ["\n## Bulk Download Report ##"]
+
+        def error_line(result: BulkDownloadResult) -> str:
+            return f"  {_describe_artifact(result.request.artifact)} -> {result.error}{_format_timing(result)}"
+
         sections = (
-            ("downloaded", BulkDownloadStatus.DOWNLOADED,
-             lambda result: f"  {_describe_artifact(result.request.artifact)} -> {result.local_path}{_format_timing(result)}"),
-            ("not found", BulkDownloadStatus.NOT_FOUND,
-             lambda result: f"  {_describe_artifact(result.request.artifact)}{_format_timing(result)}"),
-            ("failed", BulkDownloadStatus.FAILED,
-             lambda result: f"  {_describe_artifact(result.request.artifact)} -> {result.error}{_format_timing(result)}"),
-            ("skipped", BulkDownloadStatus.SKIPPED,
-             lambda result: f"  {_describe_artifact(result.request.artifact)}{_format_timing(result)}"),
+            ("downloaded", BulkDownloadStatus.DOWNLOADED, lambda result: f"  {_describe_artifact(result.request.artifact)} -> {result.local_path}{_format_timing(result)}"),
+            ("not found", BulkDownloadStatus.NOT_FOUND, lambda result: f"  {_describe_artifact(result.request.artifact)}{_format_timing(result)}"),
+            ("failed", BulkDownloadStatus.FAILED, error_line),
+            ("skipped", BulkDownloadStatus.SKIPPED, error_line),
         )
         for title, status, format_line in sections:
             group = [result for result in report.results if result.status == status]

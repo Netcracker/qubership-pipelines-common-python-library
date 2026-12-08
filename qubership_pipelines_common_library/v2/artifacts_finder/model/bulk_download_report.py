@@ -40,6 +40,11 @@ class BulkDownloadResult:
     def __post_init__(self):
         self.status = BulkDownloadStatus(self.status)
 
+    @property
+    def succeeded(self) -> bool:
+        """Return whether this result counts as success: downloaded or skipped."""
+        return self.status in (BulkDownloadStatus.DOWNLOADED, BulkDownloadStatus.SKIPPED)
+
 
 @dataclass
 class BulkDownloadReport:
@@ -48,7 +53,8 @@ class BulkDownloadReport:
 
     @property
     def status(self) -> BulkDownloadReportStatus:
-        if all(result.status == BulkDownloadStatus.DOWNLOADED for result in self.results):
+        """Return success when every request was downloaded or skipped."""
+        if all(result.succeeded for result in self.results):
             return BulkDownloadReportStatus.SUCCESS
         return BulkDownloadReportStatus.FAILED
 

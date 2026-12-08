@@ -1,6 +1,7 @@
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
@@ -18,6 +19,9 @@ SNAPSHOT_METADATA = b"""<metadata><versioning><snapshotVersions>
 
 TIMESTAMP_METADATA = (b"<metadata><versioning><snapshot><timestamp>20240101.000000</timestamp>"
                       b"<buildNumber>4</buildNumber></snapshot></versioning></metadata>")
+
+RELEASES_SNAPSHOT_URL = "https://repo.example.com/releases/com/example/demo/1.0.0-SNAPSHOT/demo-1.0.0-20240101.000000-1.json"
+STAGING_SNAPSHOT_URL = "https://repo.example.com/staging/com/example/demo/1.0.0-SNAPSHOT/demo-1.0.0-20240101.000000-1.json"
 
 
 def mock_response(status_code=200, content=b"", headers=None):
@@ -133,6 +137,22 @@ class TestMavenDirectResolver:
 
         assert "HTTP 500" in caplog.text
 
+    def test_fallback_base_does_not_read_snapshot_metadata(self):
+        session = Mock()
+        session.head.return_value = mock_response(status_code=404)
+        session.get.return_value = mock_response(status_code=404)
+        resolver = MavenDirectResolver(session)
+
+        resolver.resolve(artifact(version="1.0.0-SNAPSHOT"), [
+            RepositoryContentBase("https://repo.example.com/releases",
+                                  fallback_url="https://repo.example.com/browse"),
+        ])
+
+        session.get.assert_called_once_with(
+            "https://repo.example.com/releases/com/example/demo/1.0.0-SNAPSHOT/maven-metadata.xml",
+            timeout=None, allow_redirects=True,
+        )
+
     def test_snapshot_request_candidate_order(self):
         session = Mock()
         session.get.return_value = mock_response(content=SNAPSHOT_METADATA)
@@ -239,9 +259,35 @@ class TestSearchSnapshotResolution:
         with caplog.at_level("WARNING"):
             urls = ArtifactFinderUtils.resolve_snapshot_versions(
                 artifact(version="1.0.0-SNAPSHOT"),
-                ["https://repo.example.com/releases/com/example/demo/1.0.0-SNAPSHOT/demo-1.0.0-20240101.000000-1.json"],
+                [RELEASES_SNAPSHOT_URL],
                 provider,
             )
 
         assert urls == []
         assert "Could not resolve snapshot version" in caplog.text
+
+    @pytest.mark.parametrize(
+        "failure, expected_log",
+        [
+            (mock_response(status_code=500), "HTTP 500"),
+            (requests.ConnectionError("connection refused"), "connection refused"),
+        ],
+    )
+    def test_search_snapshot_resolution_skips_repository_on_metadata_failure(self, failure, expected_log, caplog):
+        provider = Mock()
+        provider.timeout = None
+        provider.get_session.return_value.get.side_effect = [
+            failure,
+            mock_response(content=SNAPSHOT_METADATA),
+        ]
+
+        with caplog.at_level("WARNING"):
+            urls = ArtifactFinderUtils.resolve_snapshot_versions(
+                artifact(version="1.0.0-SNAPSHOT"),
+                [RELEASES_SNAPSHOT_URL, STAGING_SNAPSHOT_URL],
+                provider,
+            )
+
+        assert urls == [STAGING_SNAPSHOT_URL]
+        assert expected_log in caplog.text
+        assert "https://repo.example.com/releases/com/example/demo/1.0.0-SNAPSHOT/maven-metadata.xml" in caplog.text

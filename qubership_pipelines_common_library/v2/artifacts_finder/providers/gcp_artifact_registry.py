@@ -124,11 +124,11 @@ class GcpArtifactRegistryProvider(ArtifactProvider):
         return [url for _, url in candidates]
 
     def _grpc_call_options(self) -> dict:
-        if self._max_retries <= 0:
-            return {"retry": None}
         timeout = self.timeout
         if isinstance(timeout, (tuple, list)):
             timeout = max(timeout)
+        if self._max_retries <= 0:
+            return {"retry": None, "timeout": timeout}
         retryable = retry.if_exception_type(
             exceptions.ServiceUnavailable,
             exceptions.DeadlineExceeded,
