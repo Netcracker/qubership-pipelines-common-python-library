@@ -46,11 +46,9 @@ class MultiArtifactProvider(ArtifactProvider):
                 errors.append((provider, e))
                 continue
 
-            urls = list(result.urls or [])
-            if urls:
-                result.urls = urls
+            if result.matches:
                 result.provider = provider
-                self._remember_resolved_urls(urls, provider)
+                self._remember_resolved_urls(result.urls, provider)
                 return result
             logging.debug("Artifact '%s:%s' not found in provider '%s'", artifact.artifact_id, artifact.version, provider.get_provider_name())
 

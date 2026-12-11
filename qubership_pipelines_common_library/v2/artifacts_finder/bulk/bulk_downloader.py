@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
-from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactProvider, ArtifactProviderError
+from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch, ArtifactProvider, ArtifactProviderError
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_request import ArtifactRequest
 from qubership_pipelines_common_library.v2.artifacts_finder.model.bulk_download_report import (
     BulkArtifactDownloadError,
@@ -63,7 +63,7 @@ class _RunState:
 @dataclass
 class _Resolution:
     request: ArtifactRequest
-    urls: list[str] = field(default_factory=list)
+    matches: list[ArtifactMatch] = field(default_factory=list)
     error: str | None = None
     method: str = "search"
     provider: ArtifactProvider | None = None
@@ -149,11 +149,12 @@ class BulkArtifactDownloader:
 
         if resolution.error is not None:
             return self._with_timing(BulkDownloadResult(request=request, status=BulkDownloadStatus.FAILED, error=resolution.error), search_duration, resolution.method)
-        if not resolution.urls:
+        if not resolution.matches:
             return self._with_timing(BulkDownloadResult(request=request, status=BulkDownloadStatus.NOT_FOUND, error=NOT_FOUND_ERROR), search_duration, resolution.method)
 
-        url = resolution.urls[0]
-        match_count = len(resolution.urls)
+        match = resolution.matches[0]
+        url = match.url
+        match_count = len(resolution.matches)
         if match_count > 1:
             logging.warning("Artifact %s matched %s artifacts; selected %s", _describe_artifact(request.artifact), match_count, url)
 
@@ -166,21 +167,25 @@ class BulkArtifactDownloader:
                     return self._with_timing(BulkDownloadResult(
                         request=request, status=BulkDownloadStatus.SKIPPED, match_count=match_count,
                         resolved_url=url, error=f"Target path '{target}' is already used by request #{owner + 1}",
-                        provider_name=provider_name), search_duration, resolution.method)
+                        provider_name=provider_name), search_duration, resolution.method, match)
                 state.claimed[key] = index
         except Exception as e:
             return self._with_timing(BulkDownloadResult(
                 request=request, status=BulkDownloadStatus.FAILED, match_count=match_count,
                 resolved_url=url, error=self._error_text(e), provider_name=provider_name),
-                search_duration, resolution.method)
+                search_duration, resolution.method, match)
 
         download_started = time.monotonic()
-        result = self._download(state, provider, request, url, target, match_count)
+        result = self._download(state, provider, request, match, target, match_count)
         result.download_duration = time.monotonic() - download_started
-        return self._with_timing(result, search_duration, resolution.method)
+        return self._with_timing(result, search_duration, resolution.method, match)
 
     @staticmethod
-    def _with_timing(result: BulkDownloadResult, search_duration: float, method: str) -> BulkDownloadResult:
+    def _with_timing(result: BulkDownloadResult, search_duration: float, method: str,
+                     match: ArtifactMatch | None = None) -> BulkDownloadResult:
+        if match is not None:
+            result.repository = match.repository
+            result.resolved_version = match.resolved_version
         result.search_duration = search_duration
         result.resolution_method = method
         result.total_duration = search_duration + (result.download_duration or 0.0)
@@ -206,7 +211,7 @@ class BulkArtifactDownloader:
                     return _Resolution(request=request, error=self._unavailable_error(self._provider, reason))
             search_result = self._provider.search_artifacts(**search_kwargs)
             provider = search_result.provider or self._provider
-            return _Resolution(request=request, urls=list(search_result.urls),
+            return _Resolution(request=request, matches=search_result.matches,
                                method=search_result.method, provider=provider)
         except Exception as e:
             if not provider_group:
@@ -217,7 +222,9 @@ class BulkArtifactDownloader:
     def _unavailable_error(provider: ArtifactProvider, reason: str) -> str:
         return f"Provider '{provider.get_provider_name()}' unavailable: {reason}"
 
-    def _download(self, state: _RunState, provider: ArtifactProvider, request: ArtifactRequest, url: str, target: Path, match_count: int) -> BulkDownloadResult:
+    def _download(self, state: _RunState, provider: ArtifactProvider, request: ArtifactRequest,
+                  match: ArtifactMatch, target: Path, match_count: int) -> BulkDownloadResult:
+        url = match.url
         part_path = None
         provider_name = provider.get_provider_name()
         try:
@@ -238,8 +245,8 @@ class BulkArtifactDownloader:
                                   resolved_url=url, local_path=target, provider_name=provider_name)
 
     def _target_path(self, provider: ArtifactProvider, request: ArtifactRequest, url: str) -> Path:
-        if request.download_path is not None:
-            path = Path(request.download_path)
+        if request.target_path is not None:
+            path = Path(request.target_path)
             target = path if path.is_absolute() else self._download_dir / path
         else:
             filename = provider.get_resource_filename(url)
@@ -331,6 +338,8 @@ def _format_timing(result: BulkDownloadResult) -> str:
     parts = []
     if result.provider_name:
         parts.append(result.provider_name)
+    if result.repository:
+        parts.append(result.repository)
     if result.resolution_method:
         parts.append(result.resolution_method)
     if result.search_duration is not None:

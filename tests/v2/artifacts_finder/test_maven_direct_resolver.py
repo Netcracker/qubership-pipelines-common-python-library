@@ -4,6 +4,7 @@ import pytest
 import requests
 
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
+from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.maven_direct_resolver import (
     MavenDirectResolver,
@@ -104,6 +105,35 @@ class TestMavenDirectResolver:
             "https://repo.example.com/snapshots/com/example/demo/1.0.0-SNAPSHOT/maven-metadata.xml",
             timeout=None, allow_redirects=True,
         )
+
+    def test_resolve_matches_carry_repository_and_resolved_version(self):
+        session = Mock()
+        session.get.return_value = mock_response(content=SNAPSHOT_METADATA)
+        session.head.return_value = mock_response()
+        resolver = MavenDirectResolver(session)
+
+        matches = resolver.resolve_matches(
+            artifact(version="1.0.0-SNAPSHOT"),
+            [RepositoryContentBase("https://repo.example.com/snapshots", key="snapshots")])
+
+        assert matches == [ArtifactMatch(
+            url="https://repo.example.com/snapshots/com/example/demo/1.0.0-SNAPSHOT/demo-1.0.0-20240101.000000-1.json",
+            repository="snapshots",
+            resolved_version="1.0.0-20240101.000000-1")]
+
+    def test_resolve_matches_deduplicate_by_url_keeping_first_repository(self):
+        session = Mock()
+        session.head.return_value = mock_response()
+        resolver = MavenDirectResolver(session)
+
+        matches = resolver.resolve_matches(artifact(), [
+            RepositoryContentBase("https://repo.example.com/releases", key="first"),
+            RepositoryContentBase("https://repo.example.com/releases", key="second"),
+        ])
+
+        assert len(matches) == 1
+        assert matches[0].repository == "first"
+        assert matches[0].resolved_version is None
 
     def test_snapshot_metadata_falls_back_to_timestamp(self):
         assert ArtifactFinderUtils.resolve_snapshot_version_from_metadata(

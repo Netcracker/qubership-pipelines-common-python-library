@@ -4,7 +4,7 @@ import requests
 
 from pathlib import Path
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
-from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactProvider, ArtifactProviderError, ArtifactSearchResult
+from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch, ArtifactProvider, ArtifactProviderError, ArtifactSearchResult
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.maven_direct_resolver import (
     MavenDirectResolutionMixin,
@@ -42,10 +42,10 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None,
                          repositories: str | list[str] = None, **kwargs) -> ArtifactSearchResult:
         if artifact.has_version_wildcard():
-            return ArtifactSearchResult(self._search_wildcard_versions(artifact, latest=latest, comparer=comparer), method="search")
+            return ArtifactSearchResult(matches=self._search_wildcard_versions(artifact, latest=latest, comparer=comparer), method="search")
 
-        if direct_urls := self._resolve_direct_urls(artifact, repositories):
-            return ArtifactSearchResult(direct_urls, method="direct")
+        if direct_matches := self._resolve_direct_matches(artifact, repositories):
+            return ArtifactSearchResult(matches=direct_matches, method="direct")
 
         is_timestamped_snapshot = artifact.is_timestamped_snapshot()
         if is_timestamped_snapshot:
@@ -57,44 +57,42 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
             **({"g": artifact.group_id} if artifact.group_id else {}),
             "a": artifact.artifact_id,
             "v": base_version,
-            "specific": "true"
         }
         results = self._gavc_search(search_params, artifact.artifact_id)
-        download_urls = [
-            download_url
-            for download_url, extension, _ in (self._gavc_result_details(result) for result in results)
+        matches = [
+            match
+            for match, extension, _ in (self._gavc_result_details(result) for result in results)
             if extension == artifact.extension
-            and (not is_timestamped_snapshot or download_url.endswith(f"{artifact.version}.{artifact.extension}"))
+            and (not is_timestamped_snapshot or match.url.endswith(f"{artifact.version}.{artifact.extension}"))
         ]
         if artifact.is_snapshot():
-            download_urls = ArtifactFinderUtils.resolve_snapshot_versions(artifact=artifact, download_urls=download_urls, provider=self)
-        return ArtifactSearchResult(download_urls, method="search")
+            matches = ArtifactFinderUtils.resolve_snapshot_matches(artifact, matches, self.get_session(), self.timeout)
+        return ArtifactSearchResult(matches=matches, method="search")
 
     def get_provider_name(self) -> str:
         return "artifactory"
 
     def _build_content_bases(self, keys: list[str]) -> list[RepositoryContentBase]:
-        return [RepositoryContentBase(url=f"{self.registry_url.rstrip('/')}/{key}") for key in keys]
+        return [RepositoryContentBase(url=f"{self.registry_url.rstrip('/')}/{key}", key=key) for key in keys]
 
-    def _search_wildcard_versions(self, artifact: Artifact, latest: bool = False, comparer=None) -> list[str]:
+    def _search_wildcard_versions(self, artifact: Artifact, latest: bool = False, comparer=None) -> list[ArtifactMatch]:
         search_params = {
             **({"g": artifact.group_id} if artifact.group_id else {}),
             "a": artifact.artifact_id,
             "v": artifact.version,
-            "specific": "true"
         }
         results = self._gavc_search(search_params, artifact.artifact_id)
         # client-side pattern guard
         version_pattern = ArtifactFinderUtils.wildcard_to_regex(artifact.version)
-        download_urls = [
-            download_url
-            for download_url, extension, version in (self._gavc_result_details(result) for result in results)
+        matches = [
+            match
+            for match, extension, version in (self._gavc_result_details(result) for result in results)
             if extension == artifact.extension and version_pattern.fullmatch(version)
         ]
         if latest:
-            latest_url = ArtifactFinderUtils.select_latest([(url.rsplit("/", 1)[-1], url) for url in download_urls], comparer)
-            return [latest_url] if latest_url else []
-        return download_urls
+            latest_match = ArtifactFinderUtils.select_latest_match(matches, comparer)
+            return [latest_match] if latest_match else []
+        return matches
 
     def _gavc_search(self, search_params: dict, artifact_id: str) -> list[dict]:
         search_api_url = f"{self.registry_url}/api/search/gavc"
@@ -108,16 +106,12 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         return response.json().get("results", [])
 
     @staticmethod
-    def _gavc_result_details(result: dict) -> tuple[str, str | None, str]:
-        """Returns the download URL, extension, and version from a GAVC result entry.
-
-        Artifactory versions before 7.37.9 ignore the `specific` parameter and return only a `uri`
-        pointing at the file-info endpoint; the missing fields are derived from it.
-        """
-        download_url = result.get("downloadUri")
-        if not download_url:
-            download_url = result["uri"].replace("/api/storage/", "/", 1)
+    def _gavc_result_details(result: dict) -> tuple[ArtifactMatch, str | None, str]:
+        """Returns the match, extension, and version from a GAVC result entry."""
+        uri = result["uri"]
+        download_url = uri.replace("/api/storage/", "/", 1)
         filename = download_url.rsplit("/", 1)[-1]
-        extension = result.get("ext") or (filename.rsplit(".", 1)[-1] if "." in filename else None)
-        version = result.get("version") or download_url.rsplit("/", 2)[-2]
-        return download_url, extension, version
+        extension = filename.rsplit(".", 1)[-1] if "." in filename else None
+        version = download_url.rsplit("/", 2)[-2]
+        repository = uri.split("/api/storage/", 1)[1].split("/", 1)[0]
+        return ArtifactMatch(url=download_url, repository=repository), extension, version

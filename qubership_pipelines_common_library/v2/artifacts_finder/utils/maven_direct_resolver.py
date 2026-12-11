@@ -4,15 +4,17 @@ from dataclasses import dataclass
 import requests
 
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
+from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
 
 
 @dataclass(frozen=True)
 class RepositoryContentBase:
-    """Maven content base URL of one repository, with an optional alternative base probed after a miss."""
+    """Maven content base URL of one repository, with its key and an optional alternative base probed after a miss."""
 
     url: str
     fallback_url: str | None = None
+    key: str | None = None
 
 
 class MavenDirectResolver:
@@ -30,46 +32,57 @@ class MavenDirectResolver:
 
     def resolve(self, artifact: Artifact, bases: list[RepositoryContentBase]) -> list[str]:
         """Return existing artifact URLs in the order of `bases`, one URL per base at most."""
-        urls = []
+        return [match.url for match in self.resolve_matches(artifact, bases)]
+
+    def resolve_matches(self, artifact: Artifact, bases: list[RepositoryContentBase]) -> list[ArtifactMatch]:
+        """Return one match per base that contains the artifact, in `bases` order."""
+        matches = {}
         for base in bases:
-            url = self._resolve_in_repository(artifact, base.url)
-            if not url and base.fallback_url:
-                url = self._resolve_in_repository(artifact, base.fallback_url, reject_html=True, resolve_snapshot=False)
-            if url:
-                urls.append(url)
-        return ArtifactFinderUtils.deduplicate(urls)
+            match = self._resolve_in_repository(artifact, base.url, key=base.key)
+            if not match and base.fallback_url:
+                match = self._resolve_in_repository(artifact, base.fallback_url, key=base.key, reject_html=True, resolve_snapshot=False)
+            if match:
+                matches.setdefault(match.url, match)
+        return list(matches.values())
 
     def resolve_if_applicable(self, artifact: Artifact, bases: list[RepositoryContentBase]) -> list[str] | None:
         """Return resolved URLs, or None when direct resolution does not apply or finds nothing."""
+        matches = self.resolve_matches_if_applicable(artifact, bases)
+        return [match.url for match in matches] if matches else None
+
+    def resolve_matches_if_applicable(self, artifact: Artifact, bases: list[RepositoryContentBase]) -> list[ArtifactMatch] | None:
+        """Return resolved matches, or None when direct resolution does not apply or finds nothing."""
         if not bases or not self.is_applicable(artifact):
             return None
-        return self.resolve(artifact, bases) or None
+        return self.resolve_matches(artifact, bases) or None
 
-    def _resolve_in_repository(self, artifact: Artifact, base_url: str, reject_html: bool = False, resolve_snapshot: bool = True) -> str | None:
+    def _resolve_in_repository(self, artifact: Artifact, base_url: str, key: str | None = None,
+                               reject_html: bool = False, resolve_snapshot: bool = True) -> ArtifactMatch | None:
         artifact_base = f"{base_url.rstrip('/')}/{artifact.group_id.replace('.', '/')}/{artifact.artifact_id}"
-        for candidate in self._candidate_urls(artifact, artifact_base, resolve_snapshot):
+        for candidate, resolved_version in self._candidate_urls(artifact, artifact_base, resolve_snapshot):
             if self._exists(candidate, reject_html=reject_html):
                 logging.info(f"Found artifact at direct URL: {candidate}")
-                return candidate
+                return ArtifactMatch(url=candidate, repository=key, resolved_version=resolved_version)
         return None
 
-    def _candidate_urls(self, artifact: Artifact, artifact_base: str, resolve_snapshot: bool = True) -> list[str]:
+    def _candidate_urls(self, artifact: Artifact, artifact_base: str,
+                        resolve_snapshot: bool = True) -> list[tuple[str, str | None]]:
         artifact_id, version, extension = artifact.artifact_id, artifact.version, artifact.extension
         if artifact.is_snapshot():
             candidates = []
             if resolve_snapshot:
                 resolved_version = self._resolve_snapshot_value(artifact, artifact_base)
                 if resolved_version:
-                    candidates.append(f"{artifact_base}/{version}/{artifact_id}-{resolved_version}.{extension}")
-            candidates.append(f"{artifact_base}/{version}/{artifact_id}-{version}.{extension}")
+                    candidates.append((f"{artifact_base}/{version}/{artifact_id}-{resolved_version}.{extension}", resolved_version))
+            candidates.append((f"{artifact_base}/{version}/{artifact_id}-{version}.{extension}", None))
             return candidates
         snapshot_base_version = artifact.snapshot_base_version()
         if snapshot_base_version:
             return [
-                f"{artifact_base}/{snapshot_base_version}-SNAPSHOT/{artifact_id}-{version}.{extension}",
-                f"{artifact_base}/{version}/{artifact_id}-{version}.{extension}",
+                (f"{artifact_base}/{snapshot_base_version}-SNAPSHOT/{artifact_id}-{version}.{extension}", None),
+                (f"{artifact_base}/{version}/{artifact_id}-{version}.{extension}", None),
             ]
-        return [f"{artifact_base}/{version}/{artifact_id}-{version}.{extension}"]
+        return [(f"{artifact_base}/{version}/{artifact_id}-{version}.{extension}", None)]
 
     def _resolve_snapshot_value(self, artifact: Artifact, artifact_base: str) -> str | None:
         base_version = artifact.snapshot_base_version()
@@ -149,11 +162,15 @@ class MavenDirectResolutionMixin:
             self._thread_local.direct_resolver = resolver
         return resolver
 
-    def _resolve_direct_urls(self, artifact: Artifact, repositories: str | list[str] | None) -> list[str] | None:
+    def _resolve_direct_matches(self, artifact: Artifact, repositories: str | list[str] | None) -> list[ArtifactMatch] | None:
+        """Resolve exact coordinates in the configured repositories, returning structured matches.
+
+        A miss over configured repositories logs a warning because the caller falls back to a registry-wide search.
+        """
         bases = self._content_bases_for(repositories)
-        urls = self._get_direct_resolver().resolve_if_applicable(artifact, bases)
-        if urls:
-            return urls
+        matches = self._get_direct_resolver().resolve_matches_if_applicable(artifact, bases)
+        if matches:
+            return matches
         if bases and MavenDirectResolver.is_applicable(artifact):
             logging.warning("No direct URL for '%s:%s' in the configured repositories; the search API queries every repository and may return a match from one that was not requested", artifact.artifact_id, artifact.version)
         return None

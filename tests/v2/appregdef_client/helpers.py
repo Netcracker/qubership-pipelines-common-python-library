@@ -298,6 +298,14 @@ SNAPSHOT_METADATA = (
 )
 
 
+def v1_regdef_with_credentials(name: str, credentials_id: str) -> dict:
+    data = v1_regdef_with_nulls(name)
+    data["credentialsId"] = credentials_id
+    data["mavenConfig"]["repositoryDomainName"] = "https://nexus.example.invalid/repository"
+    data["mavenConfig"]["targetRelease"] = "maven-releases"
+    return data
+
+
 def v1_regdef_with_nulls(name: str) -> dict:
     return {
         "name": name,

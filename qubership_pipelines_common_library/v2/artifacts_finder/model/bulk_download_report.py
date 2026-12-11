@@ -22,7 +22,8 @@ class BulkDownloadResult:
     """Outcome of one bulk download request.
 
     `match_count` is the number of URLs the search returned, and `resolved_url` is the URL selected for download.
-    `error` is None for a downloaded artifact and holds the reason otherwise.
+    `repository` names the repository that provided the URL, and `resolved_version` is the timestamped SNAPSHOT build
+    when one was resolved. `error` is None for a downloaded artifact and holds the reason otherwise.
     """
 
     request: ArtifactRequest
@@ -36,6 +37,8 @@ class BulkDownloadResult:
     total_duration: float | None = None
     resolution_method: str | None = None
     provider_name: str | None = None
+    repository: str | None = None
+    resolved_version: str | None = None
 
     def __post_init__(self):
         self.status = BulkDownloadStatus(self.status)
@@ -114,10 +117,12 @@ class BulkDownloadReport:
                         "extension": result.request.artifact.extension,
                     },
                     "repositories": result.request.repositories,
-                    "download_path": str(result.request.download_path) if result.request.download_path else None,
+                    "target_path": str(result.request.target_path) if result.request.target_path else None,
                     "status": result.status.value,
                     "match_count": result.match_count,
                     "resolved_url": result.resolved_url,
+                    "repository": result.repository,
+                    "resolved_version": result.resolved_version,
                     "local_path": str(result.local_path) if result.local_path else None,
                     "error": result.error,
                     "search_duration": result.search_duration,

@@ -1,3 +1,4 @@
+import base64
 import os
 
 import yaml
@@ -22,17 +23,11 @@ class RegistryCredentials:
 
     @classmethod
     def from_env(cls, variable: str = REGISTRY_CREDENTIALS_ENV, secret_manager=None) -> "RegistryCredentials":
-        """Load the document from an environment variable."""
+        """Load the document (or its base64 encoding) from an environment variable."""
         raw = os.getenv(variable)
         if not raw:
             raise AppRegDefError(f"{variable} is not set")
-        try:
-            document = yaml.safe_load(raw)
-        except yaml.YAMLError as error:
-            raise AppRegDefError(f"{variable} is not valid YAML: {error}") from None
-        if not isinstance(document, dict):
-            raise AppRegDefError(f"{variable} must contain a mapping")
-        return cls(document, secret_manager)
+        return cls(_load_document(raw, variable), secret_manager)
 
     def payload(self, registry_name: str, cred_id: str) -> dict[str, str]:
         """Return the payload for a registry and credId, with references resolved."""
@@ -61,3 +56,31 @@ class RegistryCredentials:
             raise AppRegDefError(f"Secret reference for registry '{registry_name}' credId '{cred_id}' field '{field}' resolved to nothing")
         self._resolved[value] = resolved
         return resolved
+
+
+def _load_document(raw: str, variable: str) -> dict:
+    document, yaml_error = _parse_yaml(raw)
+    if isinstance(document, dict):
+        return document
+    decoded = _decode_base64(raw)
+    if decoded is not None:
+        document, yaml_error = _parse_yaml(decoded)
+        if isinstance(document, dict):
+            return document
+    if yaml_error is not None:
+        raise AppRegDefError(f"{variable} is not valid YAML or base64-encoded YAML: {yaml_error}") from None
+    raise AppRegDefError(f"{variable} must contain a mapping")
+
+
+def _parse_yaml(raw: str) -> tuple[object, yaml.YAMLError | None]:
+    try:
+        return yaml.safe_load(raw), None
+    except yaml.YAMLError as error:
+        return None, error
+
+
+def _decode_base64(raw: str) -> str | None:
+    try:
+        return base64.b64decode("".join(raw.split()), validate=True).decode("utf-8")
+    except ValueError:
+        return None
