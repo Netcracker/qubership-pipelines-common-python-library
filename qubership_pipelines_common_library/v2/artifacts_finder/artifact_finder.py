@@ -50,7 +50,7 @@ class ArtifactFinder:
     To resolve and download several artifacts in parallel, use ``await finder.download_artifacts(...)`` or the
     synchronous ``finder.download_artifacts_sync(...)``. Both accept ``ArtifactRequest`` entries and return a
     ``BulkDownloadReport`` with one result per request. A request may set its own ``repositories`` and
-    ``download_path``; the method-level ``repositories`` applies to requests that set none. ``repositories`` only
+    ``target_path``; the method-level ``repositories`` applies to requests that set none. ``repositories`` only
     affects the Artifactory and Nexus providers, where it enables direct URL resolution.
 
     For more complex providers (e.g. AWS Code Artifact), you need to use specific Credential Providers
@@ -103,7 +103,7 @@ class ArtifactFinder:
 
         ``repositories`` is the default for ArtifactRequests that set none; it only affects the Artifactory and Nexus
         providers, where it enables direct URL resolution. Files are saved into ``download_dir`` under the file name
-        from the resolved URL, unless the request sets ``download_path``. If two requests resolve to the same target
+        from the resolved URL, unless the request sets ``target_path``. If two requests resolve to the same target
         file, the first worker to claim it downloads and the other is skipped.
 
         With ``failfast=True``, the first artifact that is not found or fails stops new work; calls already running

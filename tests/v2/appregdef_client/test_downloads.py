@@ -1,7 +1,10 @@
 import asyncio
+import base64
+import json
 import logging
 
 import pytest
+import yaml
 
 from helpers import (
     AWS_ARTIFACT_URL,
@@ -37,6 +40,7 @@ from helpers import (
     gcp_federation_credentials,
     gcp_oidc_config,
     regdef,
+    v1_regdef_with_credentials,
     v1_regdef_with_nulls,
 )
 from qubership_pipelines_common_library.v2.appregdef_client.client import AppRegDefClient
@@ -64,6 +68,16 @@ from qubership_pipelines_common_library.v2.artifacts_finder.model.credentials im
 LEGACY_SNAPSHOT_METADATA = (
     b"<metadata><versioning><snapshot><timestamp>20240101.010101</timestamp>"
     b"<buildNumber>1</buildNumber></snapshot></versioning></metadata>"
+)
+
+USERPASS_CREDENTIALS_DOCUMENT = (
+    "kind: RegistryCredentials\n"
+    "version: v1\n"
+    "data:\n"
+    "  userpass-registry:\n"
+    "    demo-read:\n"
+    "      username: reader\n"
+    "      password: s3cret\n"
 )
 
 
@@ -194,6 +208,29 @@ class TestDownloads:
         client.download_artifact("legacy-app:1.0.0", tmp_path / "out.json",
                                  strategy=RepositoryOrderStrategy.custom(["release"]))
         assert http.calls == [release_url]
+
+    def test_download_v1_registry_uses_basic_auth_from_credentials_id(self, tmp_path):
+        storage = copy_storage(tmp_path)
+        url = ("https://nexus.example.invalid/repository/maven-releases/com/example/"
+               "legacy-auth-app/1.0.0/legacy-auth-app-1.0.0.json")
+        credentials = RegistryCredentials({"data": {"legacy-auth-registry": {"legacy-read": {
+            "username": "reader", "password": "s3cret",
+        }}}})
+        client, http = client_with_responses(storage, {url: FakeResponse(200, b"{}")}, credentials=credentials)
+        client.create_regdef(v1_regdef_with_credentials("legacy-auth-registry", "legacy-read"))
+        client.create_appdef(appdef("legacy-auth-app", registry_name="legacy-auth-registry"))
+        result = client.download_artifact("legacy-auth-app:1.0.0", tmp_path / "out.json")
+        assert result.read_bytes() == b"{}"
+        assert http.requests[0].headers["authorization"] == basic_authorization("reader", "s3cret")
+
+    def test_download_v1_registry_reports_a_missing_cred_id(self, tmp_path):
+        storage = copy_storage(tmp_path)
+        credentials = RegistryCredentials({"data": {"legacy-auth-registry": {}}})
+        client, _ = client_with_responses(storage, {}, credentials=credentials)
+        client.create_regdef(v1_regdef_with_credentials("legacy-auth-registry", "legacy-read"))
+        client.create_appdef(appdef("legacy-auth-app", registry_name="legacy-auth-registry"))
+        with pytest.raises(AppRegDefError, match="no credId 'legacy-read'"):
+            client.download_artifact("legacy-auth-app:1.0.0", tmp_path / "out.json")
 
     def test_download_custom_strategy_rejects_an_unknown_repository(self, tmp_path):
         storage = copy_storage(tmp_path)
@@ -643,17 +680,14 @@ class TestDownloads:
         with pytest.raises(AppRegDefError, match="oidcTokenPath is required"):
             client.download_artifact("gcp-app:1.0.0", tmp_path / "out.json")
 
-    def test_download_userpass_uses_basic_auth_from_env(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("environment_value", [
+        USERPASS_CREDENTIALS_DOCUMENT,
+        base64.b64encode(USERPASS_CREDENTIALS_DOCUMENT.encode()).decode(),
+        json.dumps(yaml.safe_load(USERPASS_CREDENTIALS_DOCUMENT)),
+    ], ids=["plain-yaml", "base64", "json"])
+    def test_download_userpass_uses_basic_auth_from_env(self, tmp_path, monkeypatch, environment_value):
         storage = copy_storage(tmp_path)
-        monkeypatch.setenv("REGISTRY_CREDENTIALS", (
-            "kind: RegistryCredentials\n"
-            "version: v1\n"
-            "data:\n"
-            "  userpass-registry:\n"
-            "    demo-read:\n"
-            "      username: reader\n"
-            "      password: s3cret\n"
-        ))
+        monkeypatch.setenv("REGISTRY_CREDENTIALS", environment_value)
         http = FakeHttp({USERPASS_ARTIFACT_URL: FakeResponse(200, b"{}")})
         client = client_with_userpass_registry(storage, http)
         result = client.download_artifact("userpass-app:1.0.0", tmp_path / "out.json")

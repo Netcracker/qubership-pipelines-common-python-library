@@ -11,6 +11,7 @@ from qubership_pipelines_common_library.v2.artifacts_finder.auth.aws_credentials
 from qubership_pipelines_common_library.v2.artifacts_finder.comparers.default_version_comparer import DefaultVersionComparer
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import (
+    ArtifactMatch,
     ArtifactProvider,
     ArtifactProviderError,
     ArtifactSearchResult,
@@ -51,7 +52,7 @@ class TestArtifactFinder:
     def test_search_is_invoked_in_provider(self):
         artifact = Artifact(artifact_id="test-component", version="1.0.0")
         provider = Mock(spec=ArtifactProvider)
-        provider.search_artifacts.return_value = ArtifactSearchResult(urls=["test_resource_url"])
+        provider.search_artifacts.return_value = ArtifactSearchResult(matches=[ArtifactMatch(url="test_resource_url")])
         finder = ArtifactFinder(artifact_provider=provider)
 
         urls = finder.find_artifact_urls(artifact=artifact)
@@ -59,10 +60,15 @@ class TestArtifactFinder:
         assert len(urls) == 1
         assert urls[0] == "test_resource_url"
 
+    def test_search_result_urls_are_derived_from_matches(self):
+        result = ArtifactSearchResult(matches=[ArtifactMatch(url="url-a"), ArtifactMatch(url="url-b")])
+
+        assert result.urls == ["url-a", "url-b"]
+
     def test_download_succeeds(self, tmp_path):
         artifact = Artifact(artifact_id="test-component", version="1.0.0", extension="json")
         provider = Mock(spec=ArtifactProvider)
-        provider.search_artifacts.return_value = ArtifactSearchResult(urls=["test_resource_url"])
+        provider.search_artifacts.return_value = ArtifactSearchResult(matches=[ArtifactMatch(url="test_resource_url")])
         finder = ArtifactFinder(artifact_provider=provider)
         resource_url = "test_resource_url"
 
@@ -123,9 +129,9 @@ class TestArtifactFinder:
             if url.endswith('/service/rest/v1/search/assets'):
                 mock_resp.json.return_value = {
                     "items": [
-                        {"downloadUrl": "https://mock.nexus.url/test-repo/org/qubership/test-component/0.5.0-SNAPSHOT/test-component-0.5.0-20260318.111111-1.pyz"},
-                        {"downloadUrl": "https://mock.nexus.url/test-repo/org/qubership/test-component/0.5.0-SNAPSHOT/test-component-0.5.0-20260318.222222-2.pyz"},
-                        {"downloadUrl": "https://mock.nexus.url/test-repo/org/qubership/test-component/0.5.0-SNAPSHOT/test-component-0.5.0-20260318.333333-3.pyz"},
+                        {"downloadUrl": "https://mock.nexus.url/test-repo/org/qubership/test-component/0.5.0-SNAPSHOT/test-component-0.5.0-20260318.111111-1.pyz", "repository": "test-repo"},
+                        {"downloadUrl": "https://mock.nexus.url/test-repo/org/qubership/test-component/0.5.0-SNAPSHOT/test-component-0.5.0-20260318.222222-2.pyz", "repository": "test-repo"},
+                        {"downloadUrl": "https://mock.nexus.url/test-repo/org/qubership/test-component/0.5.0-SNAPSHOT/test-component-0.5.0-20260318.333333-3.pyz", "repository": "test-repo"},
                     ]
                 }
             elif url.endswith('/maven-metadata.xml'):
@@ -134,12 +140,14 @@ class TestArtifactFinder:
 
         requests_mock.side_effect = side_effect
         artifact = Artifact(artifact_id="test-component", version="0.5.0-SNAPSHOT", extension="pyz")
-        finder = ArtifactFinder(artifact_provider=NexusProvider(registry_url="https://mock.nexus.url"))
+        provider = NexusProvider(registry_url="https://mock.nexus.url")
 
-        urls = finder.find_artifact_urls(artifact=artifact)
+        result = provider.search_artifacts(artifact=artifact)
 
-        assert len(urls) == 1
-        assert urls[0].rsplit("/", maxsplit=1)[-1] == "test-component-0.5.0-20260318.333333-3.pyz"
+        assert len(result.urls) == 1
+        assert result.urls[0].rsplit("/", maxsplit=1)[-1] == "test-component-0.5.0-20260318.333333-3.pyz"
+        assert result.matches[0].repository == "test-repo"
+        assert result.matches[0].resolved_version == "0.5.0-20260318.333333-3"
 
     @patch('requests.sessions.Session.get')
     def test_artifactory_version_wildcard_search(self, requests_mock):
@@ -147,9 +155,7 @@ class TestArtifactFinder:
 
         def result(version, ext):
             return {
-                "downloadUri": f"{base}/{version}/test-component-{version}.{ext}",
-                "ext": ext,
-                "version": version,
+                "uri": f"http://mock.artifactory/artifactory/api/storage/libs-release-local/com/example/test-component/{version}/test-component-{version}.{ext}",
             }
 
         def side_effect(url, **kwargs):
@@ -164,16 +170,20 @@ class TestArtifactFinder:
             return mock_resp
 
         requests_mock.side_effect = side_effect
-        finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(
-            registry_url="http://mock.artifactory/artifactory", username="admin", password="Password1"))
+        provider = ArtifactoryProvider(
+            registry_url="http://mock.artifactory/artifactory", username="admin", password="Password1")
+        finder = ArtifactFinder(artifact_provider=provider)
 
         urls = finder.find_artifact_urls(artifact_id="test-component", version="master-*-RELEASE", extension="yaml")
         assert len(urls) == 3
         assert all(url.endswith(".yaml") for url in urls)
 
-        latest = finder.find_artifact_urls(artifact_id="test-component", version="master-*-RELEASE",
-                                           extension="yaml", latest=True)
-        assert latest == [f"{base}/master-6.0.0-20260301.140000-RELEASE/test-component-master-6.0.0-20260301.140000-RELEASE.yaml"]
+        latest_result = provider.search_artifacts(
+            Artifact(artifact_id="test-component", version="master-*-RELEASE", extension="yaml"),
+            latest=True, comparer=DefaultVersionComparer())
+        assert latest_result.urls == [f"{base}/master-6.0.0-20260301.140000-RELEASE/test-component-master-6.0.0-20260301.140000-RELEASE.yaml"]
+        assert latest_result.matches[0].repository == "libs-release-local"
+        assert latest_result.matches[0].resolved_version is None
 
     @patch('requests.sessions.Session.get')
     def test_nexus_version_wildcard_search_paginated(self, requests_mock):
@@ -183,6 +193,7 @@ class TestArtifactFinder:
             return {
                 "downloadUrl": f"{base}/{version}/light-config-{version}.{ext}",
                 "maven2": {"artifactId": "light-config", "extension": ext, "version": version},
+                "repository": "test-mvn",
             }
 
         page1 = [asset("master-5.0.0-RELEASE"), asset("master-5.0.1-RELEASE")]
@@ -219,7 +230,7 @@ class TestArtifactFinder:
             mock_resp.status_code = 200
             mock_resp.json.return_value = {"items": [
                 {"downloadUrl": f"{base}/1.0.0-SNAPSHOT/bulk-snap-wild-1.0.0-20261029.061926-1.json",
-                 "maven2": {"version": "1.0.0-20261029.061926-1"}},
+                 "maven2": {"version": "1.0.0-20261029.061926-1"}, "repository": "test-mvn"},
             ], "continuationToken": None}
             return mock_resp
 
@@ -481,7 +492,8 @@ class TestMultipleProviders:
         if error is not None:
             provider.search_artifacts.side_effect = error
         else:
-            provider.search_artifacts.return_value = ArtifactSearchResult(urls=list(urls or []))
+            provider.search_artifacts.return_value = ArtifactSearchResult(
+                matches=[ArtifactMatch(url=url) for url in urls or []])
         return provider
 
     def test_constructor_wraps_provider_list_in_group(self):
@@ -651,8 +663,7 @@ class TestDirectUrlResolution:
         response = Mock()
         response.status_code = 200
         response.json.return_value = {"results": [
-            {"downloadUri": f"https://search.example.com/{version}/demo-{version}.json",
-             "ext": "json", "version": version}
+            {"uri": f"https://search.example.com/api/storage/libs-release-local/{version}/demo-{version}.json"}
             for version in versions
         ]}
         return response
@@ -683,7 +694,7 @@ class TestDirectUrlResolution:
             urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
                                              version="1.0.0", extension="json")
 
-        assert urls == ["https://search.example.com/1.0.0/demo-1.0.0.json"]
+        assert urls == ["https://search.example.com/libs-release-local/1.0.0/demo-1.0.0.json"]
         session_head.assert_not_called()
         assert "No direct URL" not in caplog.text
 
@@ -762,7 +773,10 @@ class TestDirectUrlResolution:
             Artifact(group_id="com.example", artifact_id="demo", version="1.0.0", extension="json"))
 
         assert result.method == "search"
-        assert result.urls == ["https://search.example.com/1.0.0/demo-1.0.0.json"]
+        assert result.urls == ["https://search.example.com/libs-release-local/1.0.0/demo-1.0.0.json"]
+        assert result.matches[0].repository == "libs-release-local"
+        assert result.matches[0].resolved_version is None
+        assert "specific" not in session_get.call_args.kwargs["params"]
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
@@ -776,7 +790,7 @@ class TestDirectUrlResolution:
             urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo",
                                              version="1.0.0", extension="json")
 
-        assert urls == ["https://search.example.com/1.0.0/demo-1.0.0.json"]
+        assert urls == ["https://search.example.com/libs-release-local/1.0.0/demo-1.0.0.json"]
         assert "No direct URL for 'demo:1.0.0' in the configured repositories" in caplog.text
         assert "may return a match from one that was not requested" in caplog.text
 
@@ -873,6 +887,8 @@ class TestDirectUrlResolution:
         assert result.urls == [
             "http://mock.artifactory/artifactory/libs-release-local/com/example/demo/1.0.0/demo-1.0.0.json"
         ]
+        assert result.matches[0].repository == "libs-release-local"
+        assert result.matches[0].resolved_version is None
         session_get.assert_not_called()
 
     @patch('requests.sessions.Session.head')
@@ -888,6 +904,8 @@ class TestDirectUrlResolution:
         assert result.urls == [
             "https://mock.nexus.url/repository/maven-public/com/example/demo/1.0.0/demo-1.0.0.json"
         ]
+        assert result.matches[0].repository == "maven-public"
+        assert result.matches[0].resolved_version is None
         session_get.assert_not_called()
 
     def test_invalid_repositories_config_raises(self):
@@ -905,7 +923,7 @@ class TestDirectUrlResolution:
 
 
 class TestArtifactoryLegacyResponse:
-    """Artifactory before 7.37.9 ignores `specific=true` and returns `uri`-only GAVC results."""
+    """GAVC responses that carry only `uri`; the download URL and repository are derived from it."""
 
     BASE = "https://artifactory.operations.example.org:443/artifactory"
 
@@ -934,21 +952,23 @@ class TestArtifactoryLegacyResponse:
 
         expected = f"{self.BASE}/libs-release-local/com/example/cloud/someorg/sd/devops/someorg-devops-pipelines/{version}/{name}.json"
         assert result.urls == [expected]
+        assert result.matches[0].repository == "libs-release-local"
 
     @patch('requests.sessions.Session.get')
     def test_wildcard_derives_version_from_url(self, session_get):
-        base = f"{self.BASE}/libs-release-local/com/example/test-component"
+        storage_base = f"{self.BASE}/api/storage/libs-release-local/com/example/test-component"
+        download_base = f"{self.BASE}/libs-release-local/com/example/test-component"
         versions = ["master-5.0.0-RELEASE", "master-6.0.0-RELEASE", "dev-6.0.0-RELEASE"]
         session_get.return_value = self._response(
-            *(f"{base}/{version}/test-component-{version}.yaml" for version in versions))
+            *(f"{storage_base}/{version}/test-component-{version}.yaml" for version in versions))
         finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(registry_url=self.BASE))
 
         urls = finder.find_artifact_urls(artifact_id="test-component", version="master-*-RELEASE",
                                          extension="yaml")
-        assert urls == [f"{base}/{version}/test-component-{version}.yaml" for version in ("master-5.0.0-RELEASE", "master-6.0.0-RELEASE")]
+        assert urls == [f"{download_base}/{version}/test-component-{version}.yaml" for version in ("master-5.0.0-RELEASE", "master-6.0.0-RELEASE")]
 
         latest = finder.find_artifact_urls(artifact_id="test-component", version="master-*-RELEASE", extension="yaml", latest=True)
-        assert latest == [f"{base}/master-6.0.0-RELEASE/test-component-master-6.0.0-RELEASE.yaml"]
+        assert latest == [f"{download_base}/master-6.0.0-RELEASE/test-component-master-6.0.0-RELEASE.yaml"]
 
     @patch('requests.sessions.Session.get')
     def test_artifact_path_may_contain_api_storage(self, session_get):
@@ -960,13 +980,15 @@ class TestArtifactoryLegacyResponse:
         result = provider.search_artifacts(Artifact(group_id="api.storage", artifact_id="edge", version=version, extension="json"))
 
         assert result.urls == [f"{self.BASE}/libs-release-local/api/storage/edge/{version}/edge-{version}.json"]
+        assert result.matches[0].repository == "libs-release-local"
 
     @patch('requests.sessions.Session.get')
     def test_timestamped_snapshot_matches_derived_url_suffix(self, session_get):
-        base = f"{self.BASE}/libs-snapshot-local/com/example/demo/1.0.0-SNAPSHOT"
+        storage_base = f"{self.BASE}/api/storage/libs-snapshot-local/com/example/demo/1.0.0-SNAPSHOT"
+        download_base = f"{self.BASE}/libs-snapshot-local/com/example/demo/1.0.0-SNAPSHOT"
         session_get.return_value = self._response(
-            f"{base}/demo-1.0.0-20240101.120000-1.json",
-            f"{base}/demo-1.0.0-20231231.235959-1.json",
+            f"{storage_base}/demo-1.0.0-20240101.120000-1.json",
+            f"{storage_base}/demo-1.0.0-20231231.235959-1.json",
         )
         provider = ArtifactoryProvider(registry_url=self.BASE)
 
@@ -974,4 +996,4 @@ class TestArtifactoryLegacyResponse:
             group_id="com.example", artifact_id="demo",
             version="1.0.0-20240101.120000-1", extension="json"))
 
-        assert result.urls == [f"{base}/demo-1.0.0-20240101.120000-1.json"]
+        assert result.urls == [f"{download_base}/demo-1.0.0-20240101.120000-1.json"]

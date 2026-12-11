@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 from requests.auth import HTTPBasicAuth
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
-from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactProvider, ArtifactProviderError, ArtifactSearchResult
+from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch, ArtifactProvider, ArtifactProviderError, ArtifactSearchResult
 from qubership_pipelines_common_library.v2.artifacts_finder.model.credentials import Credentials
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
 
@@ -40,7 +40,7 @@ class AzureArtifactsProvider(ArtifactProvider):
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None, **kwargs) -> ArtifactSearchResult:
         if artifact.has_version_wildcard():
-            return ArtifactSearchResult(self._search_wildcard_versions(artifact, latest=latest, comparer=comparer))
+            return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in self._search_wildcard_versions(artifact, latest=latest, comparer=comparer)])
 
         acceptable_versions = [artifact.version]
         if artifact.is_timestamped_snapshot():
@@ -67,7 +67,7 @@ class AzureArtifactsProvider(ArtifactProvider):
 
             result_urls.append(self._build_download_url(pkg_links, filtered_feed_version, target_file.get("name")))
 
-        return ArtifactSearchResult(result_urls)
+        return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in result_urls])
 
     def get_provider_name(self) -> str:
         return "azure_artifacts"

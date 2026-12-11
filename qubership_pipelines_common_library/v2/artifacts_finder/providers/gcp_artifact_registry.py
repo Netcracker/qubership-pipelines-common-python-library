@@ -8,7 +8,7 @@ from google.api_core import exceptions, retry
 from google.auth.transport.requests import AuthorizedSession
 from google.cloud import artifactregistry_v1
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
-from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactProvider, ArtifactSearchResult
+from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch, ArtifactProvider, ArtifactSearchResult
 from qubership_pipelines_common_library.v2.artifacts_finder.model.credentials import Credentials
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
 
@@ -80,9 +80,9 @@ class GcpArtifactRegistryProvider(ArtifactProvider):
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None, **kwargs) -> ArtifactSearchResult:
         if artifact.has_version_wildcard():
-            return ArtifactSearchResult(self._search_wildcard_versions(artifact, latest=latest, comparer=comparer))
+            return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in self._search_wildcard_versions(artifact, latest=latest, comparer=comparer)])
         if artifact.is_snapshot():
-            return ArtifactSearchResult(self._search_snapshot_artifacts(artifact))
+            return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in self._search_snapshot_artifacts(artifact)])
 
         group_filter = self._group_filter(artifact)
         urls = []
@@ -92,7 +92,7 @@ class GcpArtifactRegistryProvider(ArtifactProvider):
                 if group_filter and group_filter not in unquote(file.name):
                     continue
                 urls.append(self._build_download_url(file.name, parent_repo))
-        return ArtifactSearchResult(ArtifactFinderUtils.deduplicate(urls))
+        return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in ArtifactFinderUtils.deduplicate(urls)])
 
     def get_provider_name(self) -> str:
         return "gcp_artifact_registry"

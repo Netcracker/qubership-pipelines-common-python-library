@@ -11,11 +11,26 @@ from urllib3.util.retry import Retry
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
 
 
+@dataclass(frozen=True)
+class ArtifactMatch:
+    """One artifact URL with its source repository and resolved SNAPSHOT version."""
+
+    url: str
+    repository: str | None = None
+    resolved_version: str | None = None
+
+
 @dataclass
 class ArtifactSearchResult:
-    urls: list[str] = field(default_factory=list)
+    """Artifact URLs found by a provider search, with a structured match for each URL."""
+
+    matches: list[ArtifactMatch] = field(default_factory=list)
     method: str = "search"
     provider: "ArtifactProvider | None" = None
+
+    @property
+    def urls(self) -> list[str]:
+        return [match.url for match in self.matches]
 
 
 class ArtifactProviderError(Exception):

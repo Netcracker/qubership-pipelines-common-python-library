@@ -8,4 +8,4 @@ from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact impor
 class ArtifactRequest:
     artifact: Artifact
     repositories: str | list[str] | None = None
-    download_path: str | Path | None = None
+    target_path: str | Path | None = None

@@ -17,6 +17,7 @@ from urllib3.util.retry import Retry
 from qubership_pipelines_common_library.v2.artifacts_finder.artifact_finder import ArtifactFinder
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import (
+    ArtifactMatch,
     ArtifactProvider,
     ArtifactProviderError,
     ArtifactSearchResult,
@@ -69,7 +70,9 @@ class FakeProvider(ArtifactProvider):
             result = self.results.get((artifact.artifact_id, artifact.version), [])
             if isinstance(result, Exception):
                 raise result
-            return ArtifactSearchResult(urls=result or [])
+            if isinstance(result, ArtifactSearchResult):
+                return result
+            return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in result or []])
         finally:
             with self._lock:
                 self.active -= 1
@@ -105,6 +108,13 @@ def finder_with_many(*providers: FakeProvider) -> ArtifactFinder:
 def register(provider: FakeProvider, *artifacts: Artifact, urls: list[str] = None):
     for item in artifacts:
         provider.results[(item.artifact_id, item.version)] = urls if urls is not None else [url_for(item)]
+
+
+def register_snapshot(provider: FakeProvider, item: Artifact) -> str:
+    url = url_for(item)
+    provider.results[(item.artifact_id, item.version)] = ArtifactSearchResult(matches=[
+        ArtifactMatch(url=url, repository="snapshots", resolved_version="1.0.0-20240101.000000-1")])
+    return url
 
 
 def assert_single_download_and_skip(provider: FakeProvider, report: BulkDownloadReport) -> list[BulkDownloadStatus]:
@@ -149,6 +159,7 @@ class TestBulkDownload:
         assert data["results"][0]["artifact"] == {
             "group_id": "com.example", "artifact_id": "one", "version": "1.0.0", "extension": "json"}
         assert data["results"][0]["resolved_url"] == url_for(one)
+        assert data["results"][0]["target_path"] is None
         assert data["search_duration"] >= 0
         assert data["download_duration"] >= 0
         result = data["results"][0]
@@ -156,6 +167,48 @@ class TestBulkDownload:
         assert result["search_duration"] >= 0
         assert result["download_duration"] >= 0
         assert result["total_duration"] == result["search_duration"] + result["download_duration"]
+
+    def test_report_exposes_repository_and_resolved_version(self, tmp_path, caplog):
+        provider = FakeProvider()
+        one = artifact("one", version="1.0.0-SNAPSHOT")
+        register_snapshot(provider, one)
+
+        with caplog.at_level(logging.INFO):
+            report = asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest(one)], tmp_path))
+
+        result = report.results[0]
+        assert result.status is BulkDownloadStatus.DOWNLOADED
+        assert result.repository == "snapshots"
+        assert result.resolved_version == "1.0.0-20240101.000000-1"
+        data = report.to_dict()["results"][0]
+        assert data["repository"] == "snapshots"
+        assert data["resolved_version"] == "1.0.0-20240101.000000-1"
+        assert "[fake | snapshots | search | " in caplog.text
+
+    def test_failed_download_keeps_repository_and_resolved_version(self, tmp_path):
+        provider = FakeProvider()
+        one = artifact("one", version="1.0.0-SNAPSHOT")
+        url = register_snapshot(provider, one)
+        provider.download_errors.add(url)
+
+        report = asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest(one)], tmp_path))
+
+        result = report.results[0]
+        assert result.status is BulkDownloadStatus.FAILED
+        assert result.repository == "snapshots"
+        assert result.resolved_version == "1.0.0-20240101.000000-1"
+
+    def test_duplicate_skip_keeps_selected_match_metadata(self, tmp_path):
+        provider = FakeProvider()
+        one = artifact("one", version="1.0.0-SNAPSHOT")
+        register_snapshot(provider, one)
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(one), ArtifactRequest(one)], tmp_path, max_workers=2))
+
+        skipped = next(result for result in report.results if result.status is BulkDownloadStatus.SKIPPED)
+        assert skipped.repository == "snapshots"
+        assert skipped.resolved_version == "1.0.0-20240101.000000-1"
 
     def test_report_is_one_info_message_with_status_sections(self, tmp_path, caplog):
         provider = FakeProvider()
@@ -225,7 +278,7 @@ class TestBulkDownload:
         root_path = "C:\\" if os.name == "nt" else "/"
 
         report = asyncio.run(finder_with(provider).download_artifacts(
-            [ArtifactRequest(good), ArtifactRequest(bad, download_path=root_path)], tmp_path, max_workers=2))
+            [ArtifactRequest(good), ArtifactRequest(bad, target_path=root_path)], tmp_path, max_workers=2))
 
         assert report.downloaded_count == 1
         assert report.failed_count == 1
@@ -273,12 +326,12 @@ class TestBulkDownload:
 
         assert_single_download_and_skip(provider, report)
 
-    def test_duplicate_explicit_download_paths_download_once(self, tmp_path):
+    def test_duplicate_explicit_target_paths_download_once(self, tmp_path):
         provider = FakeProvider()
         one, two = artifact("one"), artifact("two")
         register(provider, one, two)
-        requests = [ArtifactRequest(one, download_path="shared.json"),
-                    ArtifactRequest(two, download_path="shared.json")]
+        requests = [ArtifactRequest(one, target_path="shared.json"),
+                    ArtifactRequest(two, target_path="shared.json")]
 
         report = asyncio.run(finder_with(provider).download_artifacts(requests, tmp_path, max_workers=2))
 
@@ -286,6 +339,7 @@ class TestBulkDownload:
         winner = statuses.index(BulkDownloadStatus.DOWNLOADED)
         loser = 1 - winner
         assert f"request #{winner + 1}" in report.results[loser].error
+        assert report.to_dict()["results"][winner]["target_path"] == "shared.json"
         expected_content = f"content of {url_for(one if winner == 0 else two)}"
         assert (tmp_path / "shared.json").read_text() == expected_content
         assert len(provider.download_calls) == 1
@@ -294,8 +348,8 @@ class TestBulkDownload:
         provider = FakeProvider()
         one, two = artifact("one"), artifact("two")
         register(provider, one, two)
-        requests = [ArtifactRequest(one, download_path="shared.bin"),
-                    ArtifactRequest(two, download_path="shared.bin.part")]
+        requests = [ArtifactRequest(one, target_path="shared.bin"),
+                    ArtifactRequest(two, target_path="shared.bin.part")]
 
         report = asyncio.run(finder_with(provider).download_artifacts(requests, tmp_path, max_workers=2))
 
@@ -506,8 +560,8 @@ class TestBulkFailfast:
         provider = FakeProvider()
         one, two = artifact("one"), artifact("two")
         register(provider, one, two)
-        requests_list = [ArtifactRequest(one, download_path="shared.json"),
-                         ArtifactRequest(two, download_path="shared.json")]
+        requests_list = [ArtifactRequest(one, target_path="shared.json"),
+                         ArtifactRequest(two, target_path="shared.json")]
 
         report = asyncio.run(finder_with(provider).download_artifacts(
             requests_list, tmp_path, failfast=True, max_workers=2))

@@ -32,10 +32,10 @@ class RegistryAuthResolver:
         """Return the auth for a download, or None when the registry is anonymous."""
         # V1
         if reg_def.maven_config is not None:
-            if reg_def.credentials_id:
-                raise AppRegDefError(f"RegistryDefinition '{reg_def.name}' declares credentialsId; authenticated v1 registries are not supported.")
-            logger.debug("Registry '%s' uses v1 mavenConfig with anonymous access", reg_def.name)
-            return None
+            if not reg_def.credentials_id:
+                logger.debug("Registry '%s' uses v1 mavenConfig with anonymous access", reg_def.name)
+                return None
+            return self._v1_user_pass(reg_def, access_role)
 
         # V2
         maven_registry = reg_def.entry_or_raise("mavenDD")
@@ -63,10 +63,22 @@ class RegistryAuthResolver:
     def user_pass_credentials(self, reg_def: RegistryDefinition, auth_config: AuthConfig,
                               profile_name: str, access_role: str) -> tuple[str, str]:
         cred_id, payload = self._payload(reg_def, auth_config, profile_name, access_role)
+        return self._credentials_from_payload(reg_def, cred_id, payload)
+
+    def _credentials_from_payload(self, reg_def: RegistryDefinition, cred_id: str, payload: dict[str, str]) -> tuple[str, str]:
         username, password = payload.get("username"), payload.get("password")
         if not username or password is None:
             raise AppRegDefError(f"RegistryDefinition '{reg_def.name}' credId '{cred_id}' needs username and password")
         return username, password
+
+    def _v1_user_pass(self, reg_def: RegistryDefinition, access_role: str) -> httpx.BasicAuth:
+        def build_auth():
+            payload = self._credentials_document().payload(reg_def.name, reg_def.credentials_id)
+            username, password = self._credentials_from_payload(reg_def, reg_def.credentials_id, payload)
+            logger.debug("Registry '%s' uses v1 credentialsId '%s' with basic auth", reg_def.name, reg_def.credentials_id)
+            return httpx.BasicAuth(username, password)
+
+        return self._cached_auth(reg_def, reg_def.credentials_id, access_role, build_auth)
 
     def credentials_object(self, reg_def: RegistryDefinition, auth_config: AuthConfig, profile_name: str, access_role: str):
         """Return the cloud credentials object for an auth profile, obtaining any token it needs."""

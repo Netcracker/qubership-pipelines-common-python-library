@@ -4,7 +4,7 @@ import boto3
 from pathlib import Path
 from botocore.config import Config
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
-from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactProvider, ArtifactSearchResult
+from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch, ArtifactProvider, ArtifactSearchResult
 from qubership_pipelines_common_library.v2.artifacts_finder.model.credentials import Credentials
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
 
@@ -80,7 +80,7 @@ class AwsCodeArtifactProvider(ArtifactProvider):
         for namespace, package_version in candidates:
             results.extend(self._collect_assets(artifact, namespace, package_version))
         logging.info(f"AWS search results: {results}")
-        return ArtifactSearchResult(results)
+        return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in results])
 
     def get_provider_name(self) -> str:
         return "aws_code_artifact"

@@ -2,7 +2,7 @@ import requests
 
 from pathlib import Path
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
-from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactProvider, ArtifactProviderError, ArtifactSearchResult
+from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch, ArtifactProvider, ArtifactProviderError, ArtifactSearchResult
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.maven_direct_resolver import (
     MavenDirectResolutionMixin,
@@ -45,10 +45,10 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None,
                          repositories: str | list[str] = None, **kwargs) -> ArtifactSearchResult:
         if artifact.has_version_wildcard():
-            return ArtifactSearchResult(self._search_wildcard_versions(artifact, latest=latest, comparer=comparer), method="search")
+            return ArtifactSearchResult(matches=self._search_wildcard_versions(artifact, latest=latest, comparer=comparer), method="search")
 
-        if direct_urls := self._resolve_direct_urls(artifact, repositories):
-            return ArtifactSearchResult(direct_urls, method="direct")
+        if direct_matches := self._resolve_direct_matches(artifact, repositories):
+            return ArtifactSearchResult(matches=direct_matches, method="direct")
 
         search_params = self._base_search_params(artifact)
         if artifact.is_snapshot():
@@ -57,10 +57,10 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
             search_params["version"] = artifact.version
 
         items = self._search_all_assets(search_params, artifact.artifact_id)
-        download_urls = [item.get("downloadUrl") for item in items]
+        matches = [self._asset_match(item) for item in items if item.get("downloadUrl")]
         if artifact.is_snapshot():
-            download_urls = ArtifactFinderUtils.resolve_snapshot_versions(artifact=artifact, download_urls=download_urls, provider=self)
-        return ArtifactSearchResult(download_urls, method="search")
+            matches = ArtifactFinderUtils.resolve_snapshot_matches(artifact, matches, self.get_session(), self.timeout)
+        return ArtifactSearchResult(matches=matches, method="search")
 
     def get_provider_name(self) -> str:
         return "nexus"
@@ -71,9 +71,9 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
         content_root = root if root.endswith("/repository") else f"{root}/repository"
         # Legacy fallback for older Nexus instances where the normal content index is unavailable.
         browse_root = f"{host_root}/service/rest/repository/browse"
-        return [RepositoryContentBase(url=f"{content_root}/{key}", fallback_url=f"{browse_root}/{key}") for key in keys]
+        return [RepositoryContentBase(url=f"{content_root}/{key}", fallback_url=f"{browse_root}/{key}", key=key) for key in keys]
 
-    def _search_wildcard_versions(self, artifact: Artifact, latest: bool = False, comparer=None) -> list[str]:
+    def _search_wildcard_versions(self, artifact: Artifact, latest: bool = False, comparer=None) -> list[ArtifactMatch]:
         search_params = self._base_search_params(artifact)
         # Nexus only allows trailing wildcards server-side, and rejects one when the literal prefix is shorter
         # than 3 characters. The client-side pattern guard below is authoritative either way.
@@ -83,15 +83,20 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
 
         version_pattern = ArtifactFinderUtils.wildcard_to_regex(artifact.version)
         # pattern guard is matched against the version; latest is selected by filename;
-        download_urls = [
-            item["downloadUrl"]
+        matches = [
+            self._asset_match(item)
             for item in self._search_all_assets(search_params, artifact.artifact_id)
-            if version_pattern.fullmatch(item.get("maven2", {}).get("version", ""))
+            if item.get("downloadUrl") and version_pattern.fullmatch(item.get("maven2", {}).get("version", ""))
         ]
         if latest:
-            latest_url = ArtifactFinderUtils.select_latest([(url.rsplit("/", 1)[-1], url) for url in download_urls], comparer)
-            return [latest_url] if latest_url else []
-        return download_urls
+            latest_match = ArtifactFinderUtils.select_latest_match(matches, comparer)
+            return [latest_match] if latest_match else []
+        return matches
+
+    @staticmethod
+    def _asset_match(item: dict) -> ArtifactMatch:
+        """Return the match for a search/assets item."""
+        return ArtifactMatch(url=item["downloadUrl"], repository=item.get("repository"))
 
     def _search_all_assets(self, search_params: dict, artifact_id: str) -> list[dict]:
         items = []
