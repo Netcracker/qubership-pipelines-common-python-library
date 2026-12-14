@@ -40,13 +40,13 @@ class AzureArtifactsProvider(ArtifactProvider):
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None, **kwargs) -> ArtifactSearchResult:
         if artifact.has_version_wildcard():
-            return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in self._search_wildcard_versions(artifact, latest=latest, comparer=comparer)])
+            return ArtifactSearchResult(matches=[ArtifactMatch(url=url, repository=self.feed) for url in self._search_wildcard_versions(artifact, latest=latest, comparer=comparer)])
 
         acceptable_versions = [artifact.version]
         if artifact.is_timestamped_snapshot():
             acceptable_versions.append(f"{artifact.snapshot_base_version()}-SNAPSHOT")
 
-        result_urls = []
+        matches = []
         for feed_pkg in self._search_packages(artifact):
             pkg_links = feed_pkg.get("_links", {})
             # Filter by acceptable versions (stores snapshot versions literally: "5.0.0-SNAPSHOT")
@@ -60,14 +60,17 @@ class AzureArtifactsProvider(ArtifactProvider):
 
             if artifact.is_snapshot():
                 target_file = self._resolve_snapshot_file(filtered_feed_version, artifact)
+                resolved_version = self._snapshot_file_version(target_file, artifact)
             else:
                 target_file = self._select_release_file(filtered_feed_version, artifact)
+                resolved_version = None
             if not target_file:
                 continue
 
-            result_urls.append(self._build_download_url(pkg_links, filtered_feed_version, target_file.get("name")))
+            url = self._build_download_url(pkg_links, filtered_feed_version, target_file.get("name"))
+            matches.append(ArtifactMatch(url=url, repository=self.feed, resolved_version=resolved_version))
 
-        return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in result_urls])
+        return ArtifactSearchResult(matches=matches)
 
     def get_provider_name(self) -> str:
         return "azure_artifacts"
@@ -159,6 +162,15 @@ class AzureArtifactsProvider(ArtifactProvider):
         target_file = candidate_files[0][2]
         logging.debug(f"Resolved SNAPSHOT version '{artifact.version}' -> '{target_file.get('name')}'")
         return target_file
+
+    @staticmethod
+    def _snapshot_file_version(target_file: dict | None, artifact: Artifact) -> str | None:
+        if not target_file:
+            return None
+        name = target_file.get("name", "")
+        if not name.startswith(f"{artifact.artifact_id}-") or not name.endswith(f".{artifact.extension}"):
+            return None
+        return name.removeprefix(f"{artifact.artifact_id}-").removesuffix(f".{artifact.extension}")
 
     def _build_download_url(self, pkg_links: dict, version_entry: dict, file_name: str) -> str:
         feed_id = pkg_links.get("feed").get("href").split("/")[-1]

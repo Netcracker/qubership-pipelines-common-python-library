@@ -18,6 +18,7 @@ from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provi
 )
 from qubership_pipelines_common_library.v2.artifacts_finder.model.credentials import Credentials
 from qubership_pipelines_common_library.v2.artifacts_finder.providers.artifactory import ArtifactoryProvider
+from qubership_pipelines_common_library.v2.artifacts_finder.providers.aws_code_artifact import AwsCodeArtifactProvider
 from qubership_pipelines_common_library.v2.artifacts_finder.providers.azure_artifacts import AzureArtifactsProvider
 from qubership_pipelines_common_library.v2.artifacts_finder.providers.gcp_artifact_registry import GcpArtifactRegistryProvider
 from qubership_pipelines_common_library.v2.artifacts_finder.providers.nexus import NexusProvider
@@ -478,9 +479,76 @@ class TestArtifactFinder:
             timeout=ArtifactProvider.DEFAULT_TIMEOUT,
         )
 
+        gcp_provider = GcpArtifactRegistryProvider(
+            credentials=Credentials(google_credentials_object=Mock(), authorized_session=authorized_session),
+            project="proj", region_name="us", repository="virtual-repo")
+        result = gcp_provider.search_artifacts(
+            Artifact(artifact_id="test-component", version="1.0-SNAPSHOT", extension="jar"))
+        assert result.matches[0].repository == "virtual-repo"
+        assert result.matches[0].resolved_version == "1.0-20250101.010203-1"
+
     def test_deduplicate_keeps_original_order(self):
         assert ArtifactFinderUtils.deduplicate(["a", "b", "a", "c", "b"]) == ["a", "b", "c"]
         assert ArtifactFinderUtils.deduplicate([]) == []
+
+
+class TestCloudProviderMatchMetadata:
+    """AWS/GCP/Azure report the configured repository and the resolved SNAPSHOT version on the match."""
+
+    @patch('boto3.client')
+    def test_aws_snapshot_match_reports_repository_and_resolved_version(self, boto_client_mock):
+        client = Mock()
+        boto_client_mock.return_value = client
+        client.list_package_versions.return_value = {"versions": [
+            {"version": "1.0.0-20250102.040506-2"},
+            {"version": "1.0.0-20250101.010203-1"},
+        ]}
+        client.list_package_version_assets.return_value = {
+            "namespace": "com.example", "package": "test-component",
+            "version": "1.0.0-20250102.040506-2",
+            "assets": [{"name": "test-component-1.0.0-20250102.040506-2.jar"}],
+        }
+        provider = AwsCodeArtifactProvider(
+            credentials=Credentials(access_key="a", secret_key="s", region_name="us"),
+            domain="d", repository="my-repo", package_format="maven")
+
+        result = provider.search_artifacts(Artifact(
+            group_id="com.example", artifact_id="test-component", version="1.0.0-SNAPSHOT", extension="jar"))
+
+        assert len(result.matches) == 1
+        assert result.matches[0].repository == "my-repo"
+        assert result.matches[0].resolved_version == "1.0.0-20250102.040506-2"
+
+    @patch('requests.sessions.Session.get')
+    def test_azure_snapshot_match_reports_repository_and_resolved_version(self, requests_mock):
+        org, project, feed_id = "myorg", "myproj", "MYFEEDID"
+        versions_url = f"https://feeds.dev.azure.com/{org}/{project}/_apis/packaging/feeds/{feed_id}/packages/PKGID/versions"
+
+        def side_effect(url, **kwargs):
+            mock_resp = Mock()
+            mock_resp.status_code = 200
+            if url == versions_url:
+                mock_resp.json.return_value = {"value": [{
+                    "version": "1.0.0-SNAPSHOT",
+                    "protocolMetadata": {"data": {"version": "1.0.0-SNAPSHOT", "groupId": "com.example", "artifactId": "test-component"}},
+                    "files": [{"name": "test-component-1.0.0-20250102.040506-2.jar"}],
+                }]}
+            else:
+                mock_resp.json.return_value = {"value": [{"_links": {
+                    "versions": {"href": versions_url},
+                    "feed": {"href": f"https://feeds.dev.azure.com/{org}/{project}/_apis/packaging/feeds/{feed_id}"},
+                }}]}
+            return mock_resp
+
+        requests_mock.side_effect = side_effect
+        provider = AzureArtifactsProvider(
+            credentials=Credentials(access_token="token"), organization=org, project=project, feed="myfeed")
+
+        result = provider.search_artifacts(Artifact(
+            group_id="com.example", artifact_id="test-component", version="1.0.0-SNAPSHOT", extension="jar"))
+
+        assert result.matches[0].repository == "myfeed"
+        assert result.matches[0].resolved_version == "1.0.0-20250102.040506-2"
 
 
 class TestMultipleProviders:

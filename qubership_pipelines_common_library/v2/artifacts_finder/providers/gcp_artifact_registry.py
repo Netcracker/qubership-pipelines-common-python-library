@@ -80,9 +80,12 @@ class GcpArtifactRegistryProvider(ArtifactProvider):
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None, **kwargs) -> ArtifactSearchResult:
         if artifact.has_version_wildcard():
-            return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in self._search_wildcard_versions(artifact, latest=latest, comparer=comparer)])
+            return ArtifactSearchResult(matches=[ArtifactMatch(url=url, repository=self._repository) for url in self._search_wildcard_versions(artifact, latest=latest, comparer=comparer)])
         if artifact.is_snapshot():
-            return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in self._search_snapshot_artifacts(artifact)])
+            return ArtifactSearchResult(matches=[
+                ArtifactMatch(url=url, repository=self._repository, resolved_version=resolved_version)
+                for url, resolved_version in self._search_snapshot_artifacts(artifact)
+            ])
 
         group_filter = self._group_filter(artifact)
         urls = []
@@ -92,7 +95,7 @@ class GcpArtifactRegistryProvider(ArtifactProvider):
                 if group_filter and group_filter not in unquote(file.name):
                     continue
                 urls.append(self._build_download_url(file.name, parent_repo))
-        return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in ArtifactFinderUtils.deduplicate(urls)])
+        return ArtifactSearchResult(matches=[ArtifactMatch(url=url, repository=self._repository) for url in ArtifactFinderUtils.deduplicate(urls)])
 
     def get_provider_name(self) -> str:
         return "gcp_artifact_registry"
@@ -207,7 +210,7 @@ class GcpArtifactRegistryProvider(ArtifactProvider):
         relative_path = unquote(file_name.removeprefix(f"{parent_repo}/files/"))
         return f"{self._pkg_dev_base_url()}/{relative_path}"
 
-    def _search_snapshot_artifacts(self, artifact: Artifact) -> list[str]:
+    def _search_snapshot_artifacts(self, artifact: Artifact) -> list[tuple[str, str]]:
         prefix = "*"
         if artifact.group_id:
             prefix = f"*{artifact.group_id.replace('.', '/')}/"
@@ -215,7 +218,7 @@ class GcpArtifactRegistryProvider(ArtifactProvider):
         maven_base_url = self._pkg_dev_base_url()
         base_version = artifact.version.removesuffix("-SNAPSHOT")
         suffix = f"{artifact.artifact_id}/{artifact.version}/maven-metadata.xml"
-        result_urls = []
+        result = []
         for parent_repo in self._search_repositories():
             for file in self._list_files(parent_repo, f"{parent_repo}/files/{prefix}{suffix}"):
                 relative = unquote(file.name.removeprefix(f"{parent_repo}/files/"))
@@ -237,9 +240,9 @@ class GcpArtifactRegistryProvider(ArtifactProvider):
 
                 url = f"{maven_base_url}/{group_path}/{artifact.artifact_id}/{artifact.version}/{artifact.artifact_id}-{resolved_version}.{artifact.extension}"
                 logging.debug(f"Resolved SNAPSHOT version '{artifact.version}' -> '{resolved_version}' (group: {group_path})")
-                result_urls.append(url)
+                result.append((url, resolved_version))
 
-        return ArtifactFinderUtils.deduplicate(result_urls)
+        return ArtifactFinderUtils.deduplicate(result)
 
     def _pkg_dev_base_url(self) -> str:
         return f"https://{self._region_name}-maven.pkg.dev/{self._project}/{self._repository}"

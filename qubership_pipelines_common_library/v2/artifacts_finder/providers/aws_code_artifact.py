@@ -76,11 +76,13 @@ class AwsCodeArtifactProvider(ArtifactProvider):
                 else:
                     candidates.append((namespace, artifact.version))
 
-        results = []
+        matches = []
         for namespace, package_version in candidates:
-            results.extend(self._collect_assets(artifact, namespace, package_version))
-        logging.info(f"AWS search results: {results}")
-        return ArtifactSearchResult(matches=[ArtifactMatch(url=url) for url in results])
+            resolved_version = package_version if artifact.is_snapshot() else None
+            for url in self._collect_assets(artifact, namespace, package_version):
+                matches.append(ArtifactMatch(url=url, repository=self._repository, resolved_version=resolved_version))
+        logging.info(f"AWS search results: {[match.url for match in matches]}")
+        return ArtifactSearchResult(matches=matches)
 
     def get_provider_name(self) -> str:
         return "aws_code_artifact"
