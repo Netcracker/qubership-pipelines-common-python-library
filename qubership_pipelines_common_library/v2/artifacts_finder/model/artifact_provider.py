@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
+from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import trace_http_response
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ class ArtifactProvider(ABC):
         self._pool_connections = max(1, int(self.params.get("pool_connections", self.DEFAULT_POOL_CONNECTIONS)))
         self._pool_maxsize = max(1, int(self.params.get("pool_maxsize", self.DEFAULT_POOL_MAXSIZE)))
         self._apply_pool_settings(self._session)
+        self._session.hooks["response"].append(trace_http_response)
 
     def _apply_pool_settings(self, session: requests.Session) -> None:
         for prefix in ("http://", "https://"):
