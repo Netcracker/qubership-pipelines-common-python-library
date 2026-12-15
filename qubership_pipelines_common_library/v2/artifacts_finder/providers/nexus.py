@@ -15,7 +15,8 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
     SEARCH_ASSETS_PATH = "/service/rest/v1/search/assets"
     TRAILING_WILDCARD_MIN_PREFIX = 3
 
-    def __init__(self, registry_url: str, username: str = None, password: str = None, repositories: str | list[str] = None, **kwargs):
+    def __init__(self, registry_url: str, username: str = None, password: str = None, repositories: str | list[str] = None,
+                 token: str = None, registry_url_is_repository: bool = False, **kwargs):
         """
         Initializes this client to work with **Sonatype Nexus Repository** for maven artifacts.
         Requires `username` and its `password` or `token`.
@@ -31,13 +32,19 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
         `{registry_url}/repository/{name}`; when `registry_url` already ends with `/repository`, the name is appended
         directly and the browse-view URL is used as a fallback. If no constructed URL exists, the search API is used
         as a fallback.
+
+        `token` is sent as a `Bearer` authorization header instead of basic credentials. With
+        `registry_url_is_repository` and no `repositories`, `registry_url` itself is the content base of the one
+        repository that exact coordinates are resolved in.
         """
         super().__init__(**kwargs)
         self.registry_url = registry_url
         if password:
             from requests.auth import HTTPBasicAuth
             self._session.auth = HTTPBasicAuth(username, password)
-        self._init_direct_resolution(repositories)
+        if token:
+            self._session.headers["Authorization"] = f"Bearer {token}"
+        self._init_direct_resolution(repositories, registry_url_is_repository)
 
     def download_artifact(self, resource_url: str, local_path: str | Path, **kwargs) -> None:
         return self.generic_download(resource_url=resource_url, local_path=local_path)

@@ -14,7 +14,8 @@ from qubership_pipelines_common_library.v2.artifacts_finder.utils.maven_direct_r
 
 class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
 
-    def __init__(self, registry_url: str, username: str = None, password: str = None, repositories: str | list[str] = None, **kwargs):
+    def __init__(self, registry_url: str, username: str = None, password: str = None, repositories: str | list[str] = None,
+                 token: str = None, registry_url_is_repository: bool = False, **kwargs):
         """
         Initializes this client to work with **JFrog Artifactory** maven repositories.
         Requires `username` and its `password` or `token`.
@@ -28,13 +29,19 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         download URLs in those repositories and checking them, without calling the search API. This also works for
         proxy, remote, and virtual repositories that search does not index. The content base for a key is
         `{registry_url}/{key}`. If no constructed URL exists, the search API is used as a fallback.
+
+        `token` is sent as a `Bearer` authorization header instead of basic credentials. With
+        `registry_url_is_repository` and no `repositories`, `registry_url` itself is the content base of the one
+        repository that exact coordinates are resolved in.
         """
         super().__init__(**kwargs)
         self.registry_url = registry_url
         if password:
             from requests.auth import HTTPBasicAuth
             self._session.auth = HTTPBasicAuth(username, password)
-        self._init_direct_resolution(repositories)
+        if token:
+            self._session.headers["Authorization"] = f"Bearer {token}"
+        self._init_direct_resolution(repositories, registry_url_is_repository)
 
     def download_artifact(self, resource_url: str, local_path: str | Path, **kwargs) -> None:
         return self.generic_download(resource_url=resource_url, local_path=local_path)

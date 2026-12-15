@@ -730,6 +730,30 @@ class TestDirectUrlResolution:
             timeout=ArtifactProvider.DEFAULT_TIMEOUT, allow_redirects=True,
         )
 
+    @pytest.mark.parametrize("provider_class", [ArtifactoryProvider, NexusProvider])
+    @patch('requests.sessions.Session.head')
+    @patch('requests.sessions.Session.get')
+    def test_registry_url_is_repository_resolves_under_registry_url(self, session_get, session_head, provider_class):
+        session_head.return_value = self._head()
+        provider = provider_class(registry_url="https://maven.example.com/maven/app/", registry_url_is_repository=True)
+
+        result = provider.search_artifacts(
+            Artifact(group_id="com.example", artifact_id="demo", version="1.0.0", extension="json"))
+
+        assert result.method == "direct"
+        assert result.urls == ["https://maven.example.com/maven/app/com/example/demo/1.0.0/demo-1.0.0.json"]
+        assert result.matches[0].repository is None
+        session_get.assert_not_called()
+
+    @pytest.mark.parametrize("provider_class", [ArtifactoryProvider, NexusProvider])
+    def test_token_is_sent_as_bearer_authorization(self, provider_class):
+        provider = provider_class(registry_url="https://maven.example.com", token="cloud-token")
+
+        session = provider.get_session()
+
+        assert session.headers["Authorization"] == "Bearer cloud-token"
+        assert session.auth is None
+
     @patch('requests.sessions.Session.head')
     def test_artifactory_search_reports_direct_method(self, session_head):
         session_head.return_value = self._head()

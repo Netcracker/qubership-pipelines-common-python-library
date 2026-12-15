@@ -144,8 +144,12 @@ class MavenDirectResolutionMixin:
     `timeout` through `ArtifactProvider`.
     """
 
-    def _init_direct_resolution(self, repositories: str | list[str] | None) -> None:
-        self._content_bases = self._build_content_bases(normalize_repository_keys(repositories))
+    def _init_direct_resolution(self, repositories: str | list[str] | None, registry_url_is_repository: bool = False) -> None:
+        keys = normalize_repository_keys(repositories)
+        if registry_url_is_repository and not keys:
+            self._content_bases = [RepositoryContentBase(url=self.registry_url.rstrip('/'))]
+        else:
+            self._content_bases = self._build_content_bases(keys)
 
     def _build_content_bases(self, keys: list[str]) -> list[RepositoryContentBase]:
         raise NotImplementedError
