@@ -1,4 +1,5 @@
 import logging
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
@@ -10,8 +11,21 @@ MAX_LOGGED_BODY_BYTES = 4096
 _logger = logging.getLogger(TRACE_LOGGER_NAME)
 
 
+def _url_for_log(url: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def _header_for_log(key: str, value: str) -> str:
+    if key.lower() in SECRET_HEADERS:
+        return "***"
+    if key.lower() == "location":
+        return _url_for_log(value)
+    return value
+
+
 def _headers_for_log(headers) -> dict:
-    return {key: "***" if key.lower() in SECRET_HEADERS else value for key, value in (headers or {}).items()}
+    return {key: _header_for_log(key, value) for key, value in (headers or {}).items()}
 
 
 def _body_for_log(response: requests.Response) -> str | None:
@@ -26,13 +40,14 @@ def _body_for_log(response: requests.Response) -> str | None:
 
 
 def trace_http_response(response: requests.Response, *args, **kwargs) -> requests.Response:
-    """Log a request and its response at DEBUG, with secret headers masked and a text body truncated."""
+    """Log a request and its response at DEBUG: secret headers masked, URL queries dropped, text body truncated."""
     if not _logger.isEnabledFor(logging.DEBUG):
         return response
     request = response.request
-    _logger.debug("HTTP request %s %s\nheaders: %s", request.method, request.url, _headers_for_log(request.headers))
-    _logger.debug("HTTP response %s %s -> %s\nheaders: %s", request.method, request.url, response.status_code,
-                  _headers_for_log(response.headers))
+    _logger.debug("HTTP request %s %s\nheaders: %s", request.method, _url_for_log(request.url),
+                  _headers_for_log(request.headers))
+    _logger.debug("HTTP response %s %s -> %s\nheaders: %s", request.method, _url_for_log(request.url),
+                  response.status_code, _headers_for_log(response.headers))
     if not kwargs.get("stream") and request.method != "HEAD":
         body = _body_for_log(response)
         if body is not None:

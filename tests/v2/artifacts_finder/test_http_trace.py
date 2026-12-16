@@ -71,3 +71,18 @@ def test_provider_sessions_trace_every_response():
     provider = ArtifactoryProvider(registry_url="https://registry.example.com")
 
     assert trace_http_response in provider.get_session().hooks["response"]
+
+
+def test_trace_logs_urls_without_their_query(caplog):
+    response = _response(b"", "text/plain", status_code=302)
+    response.headers["Location"] = "https://bucket.example.com/a.json?X-Amz-Signature=signed-value"
+    response.request = requests.Request(
+        "GET", "https://registry.example.com/repo/a.json?token=query-secret").prepare()
+
+    with caplog.at_level(logging.DEBUG, logger=TRACE_LOGGER_NAME):
+        trace_http_response(response)
+
+    assert "https://registry.example.com/repo/a.json" in caplog.text
+    assert "https://bucket.example.com/a.json" in caplog.text
+    assert "query-secret" not in caplog.text
+    assert "signed-value" not in caplog.text
