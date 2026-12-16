@@ -804,6 +804,20 @@ class TestDirectUrlResolution:
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
+    def test_direct_miss_is_logged_at_info_with_its_status(self, session_get, session_head, caplog):
+        session_head.return_value = self._head(status_code=404)
+        session_get.return_value = self._gavc_response("1.0.0")
+        finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(
+            registry_url="http://mock.artifactory/artifactory", repositories=["libs-release-local"]))
+
+        with caplog.at_level("INFO"):
+            finder.find_artifact_urls(group_id="com.example", artifact_id="demo", version="1.0.0", extension="json")
+
+        assert ("Artifact is not available at 'http://mock.artifactory/artifactory/libs-release-local/com/example/"
+                "demo/1.0.0/demo-1.0.0.json': HTTP 404") in caplog.text
+
+    @patch('requests.sessions.Session.head')
+    @patch('requests.sessions.Session.get')
     def test_direct_miss_falls_back_to_search(self, session_get, session_head, caplog):
         session_head.return_value = self._head(status_code=404)
         session_get.return_value = self._gavc_response("1.0.0")

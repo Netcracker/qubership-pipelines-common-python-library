@@ -105,7 +105,7 @@ class MavenDirectResolver:
                 logging.warning(f"Access to '{url}' returned HTTP {response.status_code}; check the registry credentials")
                 return False
             if response.status_code != 200:
-                logging.debug(f"Artifact is not available at '{url}': HTTP {response.status_code}")
+                logging.info(f"Artifact is not available at '{url}': HTTP {response.status_code}")
                 return False
             if reject_html and "text/html" in response.headers.get("Content-Type", ""):
                 logging.debug(f"Skipping HTML response at '{url}'")
