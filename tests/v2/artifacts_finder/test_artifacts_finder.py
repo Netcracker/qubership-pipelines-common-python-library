@@ -683,6 +683,28 @@ class TestDirectUrlResolution:
         response.json.return_value = {"items": []}
         return response
 
+    @pytest.mark.parametrize("registry_url", [
+        "https://mock.artifactory/artifactory", "https://mock.artifactory/artifactory/"])
+    @patch('requests.sessions.Session.get')
+    def test_artifactory_search_url_ignores_a_trailing_slash(self, session_get, registry_url):
+        session_get.return_value = self._gavc_response()
+
+        ArtifactoryProvider(registry_url=registry_url).search_artifacts(
+            Artifact(group_id="com.example", artifact_id="demo", version="1.*", extension="json"))
+
+        assert session_get.call_args.kwargs["url"] == "https://mock.artifactory/artifactory/api/search/gavc"
+
+    @pytest.mark.parametrize("registry_url", [
+        "https://mock.nexus", "https://mock.nexus/", "https://mock.nexus/repository", "https://mock.nexus/repository/"])
+    @patch('requests.sessions.Session.get')
+    def test_nexus_search_url_is_at_the_server_root(self, session_get, registry_url):
+        session_get.return_value = self._nexus_empty_search_response()
+
+        NexusProvider(registry_url=registry_url).search_artifacts(
+            Artifact(group_id="com.example", artifact_id="demo", version="1.*", extension="json"))
+
+        assert session_get.call_args.kwargs["url"] == "https://mock.nexus/service/rest/v1/search/assets"
+
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
     def test_provider_without_repositories_uses_search(self, session_get, session_head, caplog):

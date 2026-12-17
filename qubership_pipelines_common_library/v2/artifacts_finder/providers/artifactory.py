@@ -95,7 +95,7 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         return matches
 
     def _gavc_search(self, search_params: dict, artifact_id: str) -> list[dict]:
-        search_api_url = f"{self.registry_url}/api/search/gavc"
+        search_api_url = f"{self.registry_url.rstrip('/')}/api/search/gavc"
         logging.debug(f"Search URL: {search_api_url}"f"\nSearch Parameters: {search_params}")
         try:
             response = self.get_session().get(url=search_api_url, params=search_params, timeout=self.timeout)
