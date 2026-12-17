@@ -100,3 +100,22 @@ def test_trace_logs_urls_without_their_user_info(caplog):
     assert "https://bucket.example.com:8443/a.json" in caplog.text
     assert "password" not in caplog.text
     assert "user" not in caplog.text
+
+
+def test_trace_logs_a_vendor_json_body(caplog):
+    with caplog.at_level(logging.DEBUG, logger=TRACE_LOGGER_NAME):
+        trace_http_response(_response(b'{"results": []}', "application/vnd.org.jfrog.artifactory.search.GavcSearchResult+json"))
+
+    assert '{"results": []}' in caplog.text
+
+
+def test_trace_masks_registry_api_key_headers(caplog):
+    response = _response(b"", "text/plain")
+    response.request = requests.Request("GET", "https://registry.example.com/repo/a.json", headers={
+        "X-JFrog-Art-Api": "jfrog-key", "X-Api-Key": "generic-key"}).prepare()
+
+    with caplog.at_level(logging.DEBUG, logger=TRACE_LOGGER_NAME):
+        trace_http_response(response)
+
+    assert "jfrog-key" not in caplog.text
+    assert "generic-key" not in caplog.text

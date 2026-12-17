@@ -4,8 +4,9 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 
 TRACE_LOGGER_NAME = "qubership_pipelines_common_library.http"
-SECRET_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie"}
+SECRET_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-jfrog-art-api", "x-api-key"}
 LOGGED_BODY_TYPES = ("application/xml", "application/json")
+LOGGED_BODY_TYPE_SUFFIXES = ("+xml", "+json")
 MAX_LOGGED_BODY_BYTES = 4096
 
 _logger = logging.getLogger(TRACE_LOGGER_NAME)
@@ -33,9 +34,14 @@ def _headers_for_log(headers) -> dict:
     return {key: _header_for_log(key, value) for key, value in (headers or {}).items()}
 
 
+def _is_text_type(content_type: str) -> bool:
+    return (content_type.startswith("text/") or content_type in LOGGED_BODY_TYPES
+            or content_type.endswith(LOGGED_BODY_TYPE_SUFFIXES))
+
+
 def _body_for_log(response: requests.Response) -> str | None:
     content_type = response.headers.get("Content-Type", "").split(";")[0].strip()
-    if response.status_code < 400 and not content_type.startswith("text/") and content_type not in LOGGED_BODY_TYPES:
+    if response.status_code < 400 and not _is_text_type(content_type):
         return None
     body = response.content or b""
     logged = body[:MAX_LOGGED_BODY_BYTES].decode("utf-8", errors="replace")
