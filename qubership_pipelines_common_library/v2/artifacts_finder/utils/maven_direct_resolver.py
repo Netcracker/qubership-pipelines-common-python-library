@@ -22,6 +22,7 @@ class MavenDirectResolver:
     """Resolves artifact download URLs from Maven repository layout without using registry search APIs."""
 
     HEAD_UNSUPPORTED_STATUSES = (405, 501)
+    MISS_STATUSES = (404, 410)
 
     def __init__(self, session: requests.Session, timeout=None):
         self._session = session
@@ -106,7 +107,9 @@ class MavenDirectResolver:
                 logging.warning(f"Access to '{url_for_log(url)}' returned HTTP {response.status_code}; check the registry credentials")
                 return False
             if response.status_code != 200:
-                logging.info(f"Artifact is not available at '{url_for_log(url)}': HTTP {response.status_code}")
+                # 404 and 410 are the usual miss of one repository; any other status is a registry error worth seeing.
+                level = logging.INFO if response.status_code in self.MISS_STATUSES else logging.WARNING
+                logging.log(level, f"Artifact is not available at '{url_for_log(url)}': HTTP {response.status_code}")
                 return False
             if reject_html and "text/html" in response.headers.get("Content-Type", ""):
                 logging.debug(f"Skipping HTML response at '{url_for_log(url)}'")

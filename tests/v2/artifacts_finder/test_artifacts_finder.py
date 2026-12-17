@@ -802,8 +802,10 @@ class TestDirectUrlResolution:
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
-    def test_direct_miss_is_logged_at_info_with_its_status(self, session_get, session_head, caplog):
-        session_head.return_value = self._head(status_code=404)
+    @pytest.mark.parametrize("status_code, level", [(404, "INFO"), (410, "INFO"), (500, "WARNING"), (503, "WARNING")])
+    def test_direct_miss_is_logged_with_its_status_at_a_level_by_status(self, session_get, session_head, caplog,
+                                                                        status_code, level):
+        session_head.return_value = self._head(status_code=status_code)
         session_get.return_value = self._gavc_response("1.0.0")
         finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(
             registry_url="http://mock.artifactory/artifactory", repositories=["libs-release-local"]))
@@ -811,8 +813,10 @@ class TestDirectUrlResolution:
         with caplog.at_level("INFO"):
             finder.find_artifact_urls(group_id="com.example", artifact_id="demo", version="1.0.0", extension="json")
 
-        assert ("Artifact is not available at 'http://mock.artifactory/artifactory/libs-release-local/com/example/"
-                "demo/1.0.0/demo-1.0.0.json': HTTP 404") in caplog.text
+        records = [record for record in caplog.records if record.getMessage().startswith("Artifact is not available")]
+        assert [(record.levelname, record.getMessage()) for record in records] == [(level, (
+            "Artifact is not available at 'http://mock.artifactory/artifactory/libs-release-local/com/example/"
+            f"demo/1.0.0/demo-1.0.0.json': HTTP {status_code}"))]
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
