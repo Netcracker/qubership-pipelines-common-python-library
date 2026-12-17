@@ -4,7 +4,6 @@ from pathlib import Path
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch, ArtifactProvider, ArtifactProviderError, ArtifactSearchResult
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
-from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_auth import registry_auth
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.maven_direct_resolver import (
     MavenDirectResolutionMixin,
     RepositoryContentBase,
@@ -16,8 +15,7 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
     SEARCH_ASSETS_PATH = "/service/rest/v1/search/assets"
     TRAILING_WILDCARD_MIN_PREFIX = 3
 
-    def __init__(self, registry_url: str, username: str = None, password: str = None, repositories: str | list[str] = None,
-                 token: str = None, registry_url_is_repository: bool = False, **kwargs):
+    def __init__(self, registry_url: str, username: str = None, password: str = None, repositories: str | list[str] = None, **kwargs):
         """
         Initializes this client to work with **Sonatype Nexus Repository** for maven artifacts.
         Requires `username` and its `password` or `token`.
@@ -33,25 +31,19 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
         `{registry_url}/repository/{name}`; when `registry_url` already ends with `/repository`, the name is appended
         directly and the browse-view URL is used as a fallback. If no constructed URL exists, the search API is used
         as a fallback.
-
-        `token` is sent as a `Bearer` authorization header instead of basic credentials; passing both `password` and
-        `token` is an error. With
-        `registry_url_is_repository` and no `repositories`, `registry_url` itself is the content base of the one
-        repository that exact coordinates are resolved in; the search API is not used in that mode, so a miss is an
-        empty result and a request without `group_id` or with a version wildcard is an error.
         """
         super().__init__(**kwargs)
         self.registry_url = registry_url
-        self._session.auth = registry_auth(username, password, token)
-        self._init_direct_resolution(repositories, registry_url_is_repository)
+        if password:
+            from requests.auth import HTTPBasicAuth
+            self._session.auth = HTTPBasicAuth(username, password)
+        self._init_direct_resolution(repositories)
 
     def download_artifact(self, resource_url: str, local_path: str | Path, **kwargs) -> None:
         return self.generic_download(resource_url=resource_url, local_path=local_path)
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None,
                          repositories: str | list[str] = None, **kwargs) -> ArtifactSearchResult:
-        if (repository_result := self._registry_url_repository_result(artifact, repositories)) is not None:
-            return repository_result
         if artifact.has_version_wildcard():
             return ArtifactSearchResult(matches=self._search_wildcard_versions(artifact, latest=latest, comparer=comparer), method="search")
 
