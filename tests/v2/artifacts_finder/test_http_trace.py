@@ -119,19 +119,3 @@ def test_trace_masks_registry_api_key_headers(caplog):
 
     assert "jfrog-key" not in caplog.text
     assert "generic-key" not in caplog.text
-
-
-def test_cli_log_level_turns_the_trace_off_under_a_debug_root_logger():
-    from qubership_pipelines_common_library.v1.utils.utils_cli import _configure_global_logger
-
-    root, trace_logger = logging.getLogger(), logging.getLogger(TRACE_LOGGER_NAME)
-    saved = root.level, list(root.handlers), trace_logger.level
-    try:
-        _configure_global_logger(root, "INFO")
-
-        assert root.level == logging.DEBUG
-        assert not trace_logger.isEnabledFor(logging.DEBUG)
-    finally:
-        root.setLevel(saved[0])
-        root.handlers[:] = saved[1]
-        trace_logger.setLevel(saved[2])

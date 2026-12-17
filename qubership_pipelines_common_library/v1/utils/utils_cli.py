@@ -6,7 +6,6 @@ import click
 
 from qubership_pipelines_common_library.v1.execution.exec_logger import ExecutionLogger
 from qubership_pipelines_common_library.v1.utils.utils_string import UtilsString
-from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import TRACE_LOGGER_NAME
 from qubership_pipelines_common_library.v2.cli_output.cli_output import CliOutput
 
 DEFAULT_CONTEXT_FILE_PATH = 'context.yaml'
@@ -46,8 +45,6 @@ def _configure_global_logger(global_logger: logging.Logger, log_level: str):
     """Configure the global logger with a specific log level and formatter."""
     log_level_value = getattr(logging, log_level.upper(), logging.INFO)
     global_logger.setLevel(logging.DEBUG)
-    # The root logger stays at DEBUG for the full log file; the HTTP trace follows the requested level instead.
-    logging.getLogger(TRACE_LOGGER_NAME).setLevel(log_level_value)
     if global_logger.hasHandlers():
         global_logger.handlers.clear()
     global_logger.propagate = True

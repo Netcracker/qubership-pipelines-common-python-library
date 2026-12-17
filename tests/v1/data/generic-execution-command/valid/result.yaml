@@ -1,6 +1,0 @@
-kind: AtlasModuleParamsInsecure
-apiVersion: v1
-params:
-  result: 123
-files: {}
-systems: {}
