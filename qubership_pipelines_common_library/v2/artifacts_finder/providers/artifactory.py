@@ -34,7 +34,8 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         `token` is sent as a `Bearer` authorization header instead of basic credentials; passing both `password` and
         `token` is an error. With
         `registry_url_is_repository` and no `repositories`, `registry_url` itself is the content base of the one
-        repository that exact coordinates are resolved in.
+        repository that exact coordinates are resolved in; the search API is not used in that mode, so a miss is an
+        empty result and a request without `group_id` or with a version wildcard is an error.
         """
         super().__init__(**kwargs)
         self.registry_url = registry_url
@@ -46,6 +47,8 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None,
                          repositories: str | list[str] = None, **kwargs) -> ArtifactSearchResult:
+        if (repository_result := self._registry_url_repository_result(artifact, repositories)) is not None:
+            return repository_result
         if artifact.has_version_wildcard():
             return ArtifactSearchResult(matches=self._search_wildcard_versions(artifact, latest=latest, comparer=comparer), method="search")
 

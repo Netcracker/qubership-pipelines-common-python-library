@@ -4,7 +4,11 @@ from dataclasses import dataclass
 import requests
 
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
-from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch
+from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import (
+    ArtifactMatch,
+    ArtifactProviderError,
+    ArtifactSearchResult,
+)
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import url_for_log
 
@@ -147,7 +151,8 @@ class MavenDirectResolutionMixin:
 
     def _init_direct_resolution(self, repositories: str | list[str] | None, registry_url_is_repository: bool = False) -> None:
         keys = normalize_repository_keys(repositories)
-        if registry_url_is_repository and not keys:
+        self._registry_url_is_repository = registry_url_is_repository and not keys
+        if self._registry_url_is_repository:
             self._content_bases = [RepositoryContentBase(url=self.registry_url.rstrip('/'))]
         else:
             self._content_bases = self._build_content_bases(keys)
@@ -166,6 +171,21 @@ class MavenDirectResolutionMixin:
             resolver = MavenDirectResolver(self.get_session(), self.timeout)
             self._thread_local.direct_resolver = resolver
         return resolver
+
+    def _registry_url_repository_result(self, artifact: Artifact, repositories: str | list[str] | None) -> ArtifactSearchResult | None:
+        """Resolve `artifact` when `registry_url` is one repository, or return None in the other modes.
+
+        A repository URL has no search API under it, so a miss is an empty result, and a request that only search
+        can serve - no `group_id` or a version with a wildcard - is refused.
+        """
+        if not self._registry_url_is_repository:
+            return None
+        if not MavenDirectResolver.is_applicable(artifact):
+            raise ArtifactProviderError(
+                f"Could not find '{artifact.artifact_id}' - a registry URL that is a repository resolves only "
+                "a 'group_id' and a version without wildcards")
+        matches = self._get_direct_resolver().resolve_matches(artifact, self._content_bases_for(repositories))
+        return ArtifactSearchResult(matches=matches, method="direct")
 
     def _resolve_direct_matches(self, artifact: Artifact, repositories: str | list[str] | None) -> list[ArtifactMatch] | None:
         """Resolve exact coordinates in the configured repositories, returning structured matches.
