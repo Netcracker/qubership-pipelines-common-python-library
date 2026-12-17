@@ -152,6 +152,9 @@ class ArtifactProvider(ABC):
         session.cookies.update(template.cookies)
         session.params.update(template.params)
         session.hooks = {name: list(hooks) for name, hooks in template.hooks.items()}
+        # A template from outside the provider, such as a GCP authorized session, has no trace hook of its own.
+        if trace_http_response not in session.hooks.setdefault("response", []):
+            session.hooks["response"].append(trace_http_response)
         session.proxies.update(template.proxies)
         session.verify = template.verify
         session.cert = template.cert

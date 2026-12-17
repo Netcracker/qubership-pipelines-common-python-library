@@ -867,6 +867,15 @@ class TestProviderSessionsAndFilenames:
         assert authorized_session.adapters["https://"].max_retries.total == 2
         assert provider.get_session().adapters["https://"].max_retries.total == 2
 
+    @patch('google.cloud.artifactregistry_v1.ArtifactRegistryClient')
+    def test_gcp_thread_session_traces_responses(self, _):
+        from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import trace_http_response
+        provider = GcpArtifactRegistryProvider(
+            credentials=Credentials(google_credentials_object=Mock(), authorized_session=requests.Session()),
+            project="project", region_name="us", repository="repo")
+
+        assert provider.get_session().hooks["response"].count(trace_http_response) == 1
+
     def test_default_resource_filename_uses_last_url_segment(self):
         provider = FakeProvider()
 
