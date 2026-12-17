@@ -86,3 +86,17 @@ def test_trace_logs_urls_without_their_query(caplog):
     assert "https://bucket.example.com/a.json" in caplog.text
     assert "query-secret" not in caplog.text
     assert "signed-value" not in caplog.text
+
+
+def test_trace_logs_urls_without_their_user_info(caplog):
+    response = _response(b"", "text/plain", status_code=302)
+    response.headers["Location"] = "https://loc-user:loc-password@bucket.example.com:8443/a.json"
+    response.request = requests.Request("GET", "https://url-user:url-password@registry.example.com/repo/a.json").prepare()
+
+    with caplog.at_level(logging.DEBUG, logger=TRACE_LOGGER_NAME):
+        trace_http_response(response)
+
+    assert "https://registry.example.com/repo/a.json" in caplog.text
+    assert "https://bucket.example.com:8443/a.json" in caplog.text
+    assert "password" not in caplog.text
+    assert "user" not in caplog.text

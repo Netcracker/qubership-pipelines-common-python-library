@@ -6,6 +6,7 @@ import requests
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact_provider import ArtifactMatch
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.artifact_finder_utils import ArtifactFinderUtils
+from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import url_for_log
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ class MavenDirectResolver:
         artifact_base = f"{base_url.rstrip('/')}/{artifact.group_id.replace('.', '/')}/{artifact.artifact_id}"
         for candidate, resolved_version in self._candidate_urls(artifact, artifact_base, resolve_snapshot):
             if self._exists(candidate, reject_html=reject_html):
-                logging.info(f"Found artifact at direct URL: {candidate}")
+                logging.info(f"Found artifact at direct URL: {url_for_log(candidate)}")
                 return ArtifactMatch(url=candidate, repository=key, resolved_version=resolved_version)
         return None
 
@@ -102,17 +103,17 @@ class MavenDirectResolver:
                 response.close()
                 response = self._session.get(url, timeout=self._timeout, allow_redirects=True, stream=True)
             if response.status_code in (401, 403):
-                logging.warning(f"Access to '{url}' returned HTTP {response.status_code}; check the registry credentials")
+                logging.warning(f"Access to '{url_for_log(url)}' returned HTTP {response.status_code}; check the registry credentials")
                 return False
             if response.status_code != 200:
-                logging.info(f"Artifact is not available at '{url}': HTTP {response.status_code}")
+                logging.info(f"Artifact is not available at '{url_for_log(url)}': HTTP {response.status_code}")
                 return False
             if reject_html and "text/html" in response.headers.get("Content-Type", ""):
-                logging.debug(f"Skipping HTML response at '{url}'")
+                logging.debug(f"Skipping HTML response at '{url_for_log(url)}'")
                 return False
             return True
         except requests.RequestException as e:
-            logging.warning(f"Could not check '{url}': {e}")
+            logging.warning(f"Could not check '{url_for_log(url)}': {e}")
             return False
         finally:
             if response is not None:

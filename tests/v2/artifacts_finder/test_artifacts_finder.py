@@ -833,6 +833,22 @@ class TestDirectUrlResolution:
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
+    def test_direct_url_logs_carry_no_user_info(self, session_get, session_head, caplog):
+        session_head.side_effect = [self._head(status_code=404), self._head(status_code=403), self._head()]
+        session_get.return_value = self._gavc_response("1.0.0")
+        provider = ArtifactoryProvider(registry_url="https://url-user:url-password@mock.artifactory/artifactory",
+                                       repositories=["missing", "forbidden", "libs-release-local"])
+
+        with caplog.at_level("INFO"):
+            provider.search_artifacts(Artifact(group_id="com.example", artifact_id="demo", version="1.0.0", extension="json"))
+
+        assert "https://mock.artifactory/artifactory/missing/com/example/demo/1.0.0/demo-1.0.0.json': HTTP 404" in caplog.text
+        assert "https://mock.artifactory/artifactory/forbidden/com/example/demo/1.0.0/demo-1.0.0.json' returned HTTP 403" in caplog.text
+        assert "direct URL: https://mock.artifactory/artifactory/libs-release-local/" in caplog.text
+        assert "url-password" not in caplog.text
+
+    @patch('requests.sessions.Session.head')
+    @patch('requests.sessions.Session.get')
     def test_direct_miss_falls_back_to_search(self, session_get, session_head, caplog):
         session_head.return_value = self._head(status_code=404)
         session_get.return_value = self._gavc_response("1.0.0")

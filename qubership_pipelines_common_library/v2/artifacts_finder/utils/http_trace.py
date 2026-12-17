@@ -11,16 +11,21 @@ MAX_LOGGED_BODY_BYTES = 4096
 _logger = logging.getLogger(TRACE_LOGGER_NAME)
 
 
-def _url_for_log(url: str) -> str:
+def url_for_log(url: str) -> str:
+    """Return `url` without its user info, query, and fragment, so that no credential in it reaches a log."""
     parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 def _header_for_log(key: str, value: str) -> str:
     if key.lower() in SECRET_HEADERS:
         return "***"
     if key.lower() == "location":
-        return _url_for_log(value)
+        return url_for_log(value)
     return value
 
 
@@ -40,13 +45,13 @@ def _body_for_log(response: requests.Response) -> str | None:
 
 
 def trace_http_response(response: requests.Response, *args, **kwargs) -> requests.Response:
-    """Log a request and its response at DEBUG: secret headers masked, URL queries dropped, text body truncated."""
+    """Log a request and its response at DEBUG: secret headers masked, URL credentials and queries dropped, text body truncated."""
     if not _logger.isEnabledFor(logging.DEBUG):
         return response
     request = response.request
-    _logger.debug("HTTP request %s %s\nheaders: %s", request.method, _url_for_log(request.url),
+    _logger.debug("HTTP request %s %s\nheaders: %s", request.method, url_for_log(request.url),
                   _headers_for_log(request.headers))
-    _logger.debug("HTTP response %s %s -> %s\nheaders: %s", request.method, _url_for_log(request.url),
+    _logger.debug("HTTP response %s %s -> %s\nheaders: %s", request.method, url_for_log(request.url),
                   response.status_code, _headers_for_log(response.headers))
     if not kwargs.get("stream") and request.method != "HEAD":
         body = _body_for_log(response)
