@@ -749,10 +749,25 @@ class TestDirectUrlResolution:
     def test_token_is_sent_as_bearer_authorization(self, provider_class):
         provider = provider_class(registry_url="https://maven.example.com", token="cloud-token")
 
-        session = provider.get_session()
+        request = provider.get_session().prepare_request(requests.Request("GET", "https://maven.example.com/a.json"))
 
-        assert session.headers["Authorization"] == "Bearer cloud-token"
-        assert session.auth is None
+        assert request.headers["Authorization"] == "Bearer cloud-token"
+
+    @pytest.mark.parametrize("provider_class", [ArtifactoryProvider, NexusProvider])
+    def test_token_is_not_replaced_by_netrc_credentials(self, provider_class, tmp_path, monkeypatch):
+        netrc_file = tmp_path / "netrc"
+        netrc_file.write_text("machine maven.example.com login netrc-user password netrc-password\n")
+        monkeypatch.setenv("NETRC", str(netrc_file))
+        provider = provider_class(registry_url="https://maven.example.com", token="cloud-token")
+
+        request = provider.get_session().prepare_request(requests.Request("GET", "https://maven.example.com/a.json"))
+
+        assert request.headers["Authorization"] == "Bearer cloud-token"
+
+    @pytest.mark.parametrize("provider_class", [ArtifactoryProvider, NexusProvider])
+    def test_password_and_token_together_are_refused(self, provider_class):
+        with pytest.raises(ValueError, match="either 'password' or 'token'"):
+            provider_class(registry_url="https://maven.example.com", username="user", password="pw", token="cloud-token")
 
     @patch('requests.sessions.Session.head')
     def test_artifactory_search_reports_direct_method(self, session_head):
