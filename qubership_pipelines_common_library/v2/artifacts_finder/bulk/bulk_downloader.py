@@ -80,7 +80,7 @@ class BulkArtifactDownloader:
     """
 
     def __init__(self, finder, download_dir: str | Path, repositories: str | list[str] = None,
-                 failfast: bool = False, max_workers: int = 8):
+                 failfast: bool = False, max_workers: int = 8, first_match: bool = False):
         if max_workers < 1:
             raise ValueError("max_workers must be at least 1")
         self._finder = finder
@@ -89,6 +89,7 @@ class BulkArtifactDownloader:
         self._download_dir = Path(download_dir)
         self._default_repositories = self._validate_repositories(repositories, "Bulk 'repositories'")
         self._failfast = failfast
+        self._first_match = first_match
         self._max_workers = max_workers
 
     async def run(self, artifacts: list[ArtifactRequest]) -> BulkDownloadReport:
@@ -199,9 +200,9 @@ class BulkArtifactDownloader:
                 "artifact": request.artifact,
                 "latest": True,
                 "comparer": self._finder.comparer,
-                # Only the first match is downloaded, so direct resolution stops at the first repository holding it.
-                "first_match": True,
             }
+            if self._first_match:
+                search_kwargs["first_match"] = True
             if repositories is not None:
                 search_kwargs["repositories"] = repositories
             if provider_group:

@@ -100,7 +100,8 @@ class ArtifactFinder:
                                  download_dir: str | Path,
                                  repositories: str | list[str] = None,
                                  failfast: bool = False,
-                                 max_workers: int = 8) -> BulkDownloadReport:
+                                 max_workers: int = 8,
+                                 first_match: bool = False) -> BulkDownloadReport:
         """Resolve and download several artifacts, returning one result per request. The search resolves wildcard
         version to its newest match, a snapshot resolves to its latest build.
 
@@ -112,18 +113,25 @@ class ArtifactFinder:
         With ``failfast=True``, the first artifact that is not found or fails stops new work; calls already running
         finish, the rest are marked skipped, the report is logged, and ``BulkArtifactDownloadError`` carrying the
         report is raised.
+
+        With ``first_match=True``, direct URL resolution of exact coordinates stops at the first repository that holds
+        the artifact instead of checking every repository (see ``find_artifact_urls``). Off by default.
         """
-        return await BulkArtifactDownloader(self, download_dir, repositories=repositories, failfast=failfast, max_workers=max_workers).run(artifacts)
+        return await BulkArtifactDownloader(self, download_dir, repositories=repositories, failfast=failfast,
+                                            max_workers=max_workers, first_match=first_match).run(artifacts)
 
     def download_artifacts_sync(self,
                                 artifacts: list[ArtifactRequest],
                                 download_dir: str | Path,
                                 repositories: str | list[str] = None,
                                 failfast: bool = False,
-                                max_workers: int = 8) -> BulkDownloadReport:
+                                max_workers: int = 8,
+                                first_match: bool = False) -> BulkDownloadReport:
         """Run ``download_artifacts`` and wait for its report."""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(self.download_artifacts(artifacts=artifacts, download_dir=download_dir, repositories=repositories, failfast=failfast, max_workers=max_workers))
+            return asyncio.run(self.download_artifacts(artifacts=artifacts, download_dir=download_dir,
+                                                       repositories=repositories, failfast=failfast,
+                                                       max_workers=max_workers, first_match=first_match))
         raise RuntimeError("`download_artifacts_sync` cannot be called from a running event loop; `await download_artifacts` instead")
