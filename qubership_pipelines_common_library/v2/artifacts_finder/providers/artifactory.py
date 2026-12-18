@@ -40,11 +40,12 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         return self.generic_download(resource_url=resource_url, local_path=local_path)
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None,
-                         repositories: str | list[str] = None, **kwargs) -> ArtifactSearchResult:
+                         repositories: str | list[str] = None, first_match: bool = False,
+                         **kwargs) -> ArtifactSearchResult:
         if artifact.has_version_wildcard():
             return ArtifactSearchResult(matches=self._search_wildcard_versions(artifact, latest=latest, comparer=comparer), method="search")
 
-        if direct_matches := self._resolve_direct_matches(artifact, repositories):
+        if direct_matches := self._resolve_direct_matches(artifact, repositories, first_match=first_match):
             return ArtifactSearchResult(matches=direct_matches, method="direct")
 
         is_timestamped_snapshot = artifact.is_timestamped_snapshot()

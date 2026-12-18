@@ -390,6 +390,15 @@ class TestBulkDownload:
 
         assert "repositories" not in provider.search_calls[0]["kwargs"]
 
+    def test_search_asks_for_the_first_match_only(self, tmp_path):
+        provider = FakeProvider()
+        one = artifact("one")
+        register(provider, one)
+
+        asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest(one)], tmp_path))
+
+        assert provider.search_calls[0]["kwargs"]["first_match"] is True
+
     def test_report_keeps_input_order_when_completion_order_differs(self, tmp_path):
         provider = FakeProvider()
         slow, fast = artifact("slow"), artifact("fast")

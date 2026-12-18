@@ -199,6 +199,8 @@ class BulkArtifactDownloader:
                 "artifact": request.artifact,
                 "latest": True,
                 "comparer": self._finder.comparer,
+                # Only the first match is downloaded, so direct resolution stops at the first repository holding it.
+                "first_match": True,
             }
             if repositories is not None:
                 search_kwargs["repositories"] = repositories

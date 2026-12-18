@@ -38,12 +38,14 @@ class MavenHttpProvider(MavenDirectResolutionMixin, ArtifactProvider):
         return self.generic_download(resource_url=resource_url, local_path=local_path)
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None,
-                         repositories: str | list[str] = None, **kwargs) -> ArtifactSearchResult:
+                         repositories: str | list[str] = None, first_match: bool = False,
+                         **kwargs) -> ArtifactSearchResult:
         if not MavenDirectResolver.is_applicable(artifact):
             raise ArtifactProviderError(
                 f"Could not find '{artifact.artifact_id}' - a Maven repository over HTTP resolves only "
                 "a 'group_id' and a version without wildcards")
-        matches = self._get_direct_resolver().resolve_matches(artifact, self._content_bases_for(repositories))
+        matches = self._get_direct_resolver().resolve_matches(
+            artifact, self._content_bases_for(repositories), first_match=first_match)
         return ArtifactSearchResult(matches=matches, method="direct")
 
     def get_provider_name(self) -> str:

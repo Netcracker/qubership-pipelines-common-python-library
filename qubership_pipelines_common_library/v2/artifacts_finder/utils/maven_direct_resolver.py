@@ -36,27 +36,48 @@ class MavenDirectResolver:
         """Return existing artifact URLs in the order of `bases`, one URL per base at most."""
         return [match.url for match in self.resolve_matches(artifact, bases)]
 
-    def resolve_matches(self, artifact: Artifact, bases: list[RepositoryContentBase]) -> list[ArtifactMatch]:
-        """Return one match per base that contains the artifact, in `bases` order."""
+    def resolve_matches(self, artifact: Artifact, bases: list[RepositoryContentBase],
+                        first_match: bool = False) -> list[ArtifactMatch]:
+        """Return one match per base that contains the artifact, in `bases` order.
+
+        With `first_match`, return only the match from the first base that holds the artifact and probe no further
+        base. Fallback URLs are then probed in a second pass, only after every primary base missed, so a miss in one
+        repository costs one request instead of two.
+        """
+        if first_match:
+            return self._resolve_first_match(artifact, bases)
         matches = {}
         for base in bases:
             match = self._resolve_in_repository(artifact, base.url, key=base.key)
             if not match and base.fallback_url:
-                match = self._resolve_in_repository(artifact, base.fallback_url, key=base.key, reject_html=True, resolve_snapshot=False)
+                match = self._resolve_fallback(artifact, base)
             if match:
                 matches.setdefault(match.url, match)
         return list(matches.values())
+
+    def _resolve_first_match(self, artifact: Artifact, bases: list[RepositoryContentBase]) -> list[ArtifactMatch]:
+        for base in bases:
+            if match := self._resolve_in_repository(artifact, base.url, key=base.key):
+                return [match]
+        for base in bases:
+            if base.fallback_url and (match := self._resolve_fallback(artifact, base)):
+                return [match]
+        return []
+
+    def _resolve_fallback(self, artifact: Artifact, base: RepositoryContentBase) -> ArtifactMatch | None:
+        return self._resolve_in_repository(artifact, base.fallback_url, key=base.key, reject_html=True, resolve_snapshot=False)
 
     def resolve_if_applicable(self, artifact: Artifact, bases: list[RepositoryContentBase]) -> list[str] | None:
         """Return resolved URLs, or None when direct resolution does not apply or finds nothing."""
         matches = self.resolve_matches_if_applicable(artifact, bases)
         return [match.url for match in matches] if matches else None
 
-    def resolve_matches_if_applicable(self, artifact: Artifact, bases: list[RepositoryContentBase]) -> list[ArtifactMatch] | None:
+    def resolve_matches_if_applicable(self, artifact: Artifact, bases: list[RepositoryContentBase],
+                                      first_match: bool = False) -> list[ArtifactMatch] | None:
         """Return resolved matches, or None when direct resolution does not apply or finds nothing."""
         if not bases or not self.is_applicable(artifact):
             return None
-        return self.resolve_matches(artifact, bases) or None
+        return self.resolve_matches(artifact, bases, first_match=first_match) or None
 
     def _resolve_in_repository(self, artifact: Artifact, base_url: str, key: str | None = None,
                                reject_html: bool = False, resolve_snapshot: bool = True) -> ArtifactMatch | None:
@@ -166,13 +187,16 @@ class MavenDirectResolutionMixin:
             self._thread_local.direct_resolver = resolver
         return resolver
 
-    def _resolve_direct_matches(self, artifact: Artifact, repositories: str | list[str] | None) -> list[ArtifactMatch] | None:
+    def _resolve_direct_matches(self, artifact: Artifact, repositories: str | list[str] | None,
+                                first_match: bool = False) -> list[ArtifactMatch] | None:
         """Resolve exact coordinates in the configured repositories, returning structured matches.
 
-        A miss over configured repositories logs a warning because the caller falls back to a registry-wide search.
+        With `first_match`, only the first repository that holds the artifact is returned (see
+        `MavenDirectResolver.resolve_matches`). A miss over configured repositories logs a warning because the caller
+        falls back to a registry-wide search.
         """
         bases = self._content_bases_for(repositories)
-        matches = self._get_direct_resolver().resolve_matches_if_applicable(artifact, bases)
+        matches = self._get_direct_resolver().resolve_matches_if_applicable(artifact, bases, first_match=first_match)
         if matches:
             return matches
         if bases and MavenDirectResolver.is_applicable(artifact):

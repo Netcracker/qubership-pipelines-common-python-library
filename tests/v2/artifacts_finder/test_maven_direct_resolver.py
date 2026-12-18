@@ -235,6 +235,64 @@ class TestMavenDirectResolver:
             "https://repo.example.com/b/com/example/demo/1.0.0/demo-1.0.0.json",
         ]
 
+    def test_first_match_stops_at_the_first_repository_holding_the_artifact(self):
+        session = Mock()
+        session.head.side_effect = [mock_response(status_code=404), mock_response(), mock_response()]
+        resolver = MavenDirectResolver(session)
+
+        matches = resolver.resolve_matches(artifact(), [
+            RepositoryContentBase("https://repo.example.com/a", key="a"),
+            RepositoryContentBase("https://repo.example.com/b", key="b"),
+            RepositoryContentBase("https://repo.example.com/c", key="c"),
+        ], first_match=True)
+
+        assert [match.repository for match in matches] == ["b"]
+        assert [call.args[0] for call in session.head.call_args_list] == [
+            "https://repo.example.com/a/com/example/demo/1.0.0/demo-1.0.0.json",
+            "https://repo.example.com/b/com/example/demo/1.0.0/demo-1.0.0.json",
+        ]
+
+    def test_first_match_probes_fallbacks_only_after_every_primary_base_missed(self):
+        session = Mock()
+        session.head.side_effect = lambda url, **kwargs: mock_response(
+            status_code=200 if url.startswith("https://repo.example.com/b/") else 404)
+        resolver = MavenDirectResolver(session)
+
+        matches = resolver.resolve_matches(artifact(), [
+            RepositoryContentBase("https://repo.example.com/a", fallback_url="https://repo.example.com/browse/a", key="a"),
+            RepositoryContentBase("https://repo.example.com/b", fallback_url="https://repo.example.com/browse/b", key="b"),
+        ], first_match=True)
+
+        assert [match.repository for match in matches] == ["b"]
+        assert not any("/browse/" in call.args[0] for call in session.head.call_args_list)
+
+    def test_first_match_uses_a_fallback_when_every_primary_base_missed(self):
+        session = Mock()
+        session.head.side_effect = lambda url, **kwargs: mock_response(
+            status_code=200 if url.startswith("https://repo.example.com/browse/b/") else 404)
+        resolver = MavenDirectResolver(session)
+
+        matches = resolver.resolve_matches(artifact(), [
+            RepositoryContentBase("https://repo.example.com/a", fallback_url="https://repo.example.com/browse/a", key="a"),
+            RepositoryContentBase("https://repo.example.com/b", fallback_url="https://repo.example.com/browse/b", key="b"),
+        ], first_match=True)
+
+        assert [match.url for match in matches] == ["https://repo.example.com/browse/b/com/example/demo/1.0.0/demo-1.0.0.json"]
+        assert [call.args[0] for call in session.head.call_args_list] == [
+            "https://repo.example.com/a/com/example/demo/1.0.0/demo-1.0.0.json",
+            "https://repo.example.com/b/com/example/demo/1.0.0/demo-1.0.0.json",
+            "https://repo.example.com/browse/a/com/example/demo/1.0.0/demo-1.0.0.json",
+            "https://repo.example.com/browse/b/com/example/demo/1.0.0/demo-1.0.0.json",
+        ]
+
+    def test_first_match_miss_returns_nothing(self):
+        session = Mock()
+        session.head.return_value = mock_response(status_code=404)
+        resolver = MavenDirectResolver(session)
+
+        assert resolver.resolve_matches(artifact(), [RepositoryContentBase("https://repo.example.com/a")],
+                                        first_match=True) == []
+
 
 class TestRepositoryKeys:
 

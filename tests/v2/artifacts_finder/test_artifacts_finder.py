@@ -964,6 +964,24 @@ class TestDirectUrlResolution:
         assert result.matches[0].resolved_version is None
         session_get.assert_not_called()
 
+    @patch('requests.sessions.Session.head')
+    @patch('requests.sessions.Session.get')
+    def test_nexus_first_match_stops_at_the_first_repository_and_skips_browse_fallback(self, session_get, session_head):
+        session_head.side_effect = lambda url, **kwargs: self._head(200 if "/maven-releases/" in url else 404)
+        finder = ArtifactFinder(artifact_provider=NexusProvider(
+            registry_url="https://mock.nexus.url",
+            repositories=["maven-snapshots", "maven-releases", "maven-public"]))
+
+        urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo", version="1.0.0",
+                                         extension="json", first_match=True)
+
+        assert urls == ["https://mock.nexus.url/repository/maven-releases/com/example/demo/1.0.0/demo-1.0.0.json"]
+        assert [call.args[0] for call in session_head.call_args_list] == [
+            "https://mock.nexus.url/repository/maven-snapshots/com/example/demo/1.0.0/demo-1.0.0.json",
+            "https://mock.nexus.url/repository/maven-releases/com/example/demo/1.0.0/demo-1.0.0.json",
+        ]
+        session_get.assert_not_called()
+
     def test_invalid_repositories_config_raises(self):
         with pytest.raises(Exception):
             ArtifactoryProvider(registry_url="http://mock.artifactory/artifactory", repositories=[1])
