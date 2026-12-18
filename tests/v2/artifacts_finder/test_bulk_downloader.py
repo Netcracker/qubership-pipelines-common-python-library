@@ -390,6 +390,70 @@ class TestBulkDownload:
 
         assert "repositories" not in provider.search_calls[0]["kwargs"]
 
+    def test_search_checks_every_repository_by_default(self, tmp_path):
+        provider = FakeProvider()
+        one = artifact("one")
+        register(provider, one)
+
+        asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest(one)], tmp_path))
+
+        assert "first_match" not in provider.search_calls[0]["kwargs"]
+
+    def test_request_provider_routes_each_artifact_to_its_registry(self, tmp_path):
+        default, first, second = FakeProvider(name="default"), FakeProvider(name="first"), FakeProvider(name="second")
+        one, two, three = artifact("one"), artifact("two"), artifact("three")
+        register(first, one)
+        register(second, two)
+        register(default, three)
+
+        report = finder_with(default).download_artifacts_sync(
+            [ArtifactRequest(one, provider=first), ArtifactRequest(two, provider=second), ArtifactRequest(three)],
+            tmp_path, first_match=True)
+
+        assert [result.provider_name for result in report.results] == ["first", "second", "default"]
+        assert [result.status for result in report.results] == [BulkDownloadStatus.DOWNLOADED] * 3
+        assert [call["artifact"].artifact_id for call in first.search_calls] == ["one"]
+        assert [call["artifact"].artifact_id for call in second.search_calls] == ["two"]
+        assert [call["artifact"].artifact_id for call in default.search_calls] == ["three"]
+        assert first.search_calls[0]["kwargs"]["first_match"] is True
+        assert [url for url, _ in first.download_calls] == [url_for(one)]
+
+    def test_request_providers_get_a_pool_of_max_workers(self, tmp_path):
+        default, routed = FakeProvider(name="default"), FakeProvider(name="routed")
+        one = artifact("one")
+        register(routed, one)
+
+        finder_with(default).download_artifacts_sync([ArtifactRequest(one, provider=routed)], tmp_path, max_workers=12)
+
+        assert routed._session.adapters["https://"]._pool_maxsize == 12
+
+    def test_unavailable_request_provider_fails_only_its_own_artifacts(self, tmp_path):
+        default, broken, healthy = FakeProvider(name="default"), FakeProvider(name="broken"), FakeProvider(name="healthy")
+        one, two, three = artifact("one"), artifact("two"), artifact("three")
+        broken.results[("one", "1.0.0")] = ArtifactProviderError("rejected", status_code=401)
+        register(broken, two)
+        register(healthy, three)
+
+        report = finder_with(default).download_artifacts_sync(
+            [ArtifactRequest(one, provider=broken), ArtifactRequest(two, provider=broken),
+             ArtifactRequest(three, provider=healthy)], tmp_path, max_workers=1)
+
+        assert [result.status for result in report.results] == [
+            BulkDownloadStatus.FAILED, BulkDownloadStatus.FAILED, BulkDownloadStatus.DOWNLOADED]
+        assert "Provider 'broken' unavailable: authentication failed (HTTP 401)" in report.results[1].error
+        assert len(broken.search_calls) == 1
+        assert default.search_calls == []
+
+    def test_first_match_is_passed_to_every_search_when_asked(self, tmp_path):
+        provider = FakeProvider()
+        one, two = artifact("one"), artifact("two")
+        register(provider, one, two)
+
+        finder_with(provider).download_artifacts_sync([ArtifactRequest(one), ArtifactRequest(two)], tmp_path,
+                                                      first_match=True)
+
+        assert [call["kwargs"]["first_match"] for call in provider.search_calls] == [True, True]
+
     def test_report_keeps_input_order_when_completion_order_differs(self, tmp_path):
         provider = FakeProvider()
         slow, fast = artifact("slow"), artifact("fast")
@@ -866,6 +930,15 @@ class TestProviderSessionsAndFilenames:
 
         assert authorized_session.adapters["https://"].max_retries.total == 2
         assert provider.get_session().adapters["https://"].max_retries.total == 2
+
+    @patch('google.cloud.artifactregistry_v1.ArtifactRegistryClient')
+    def test_gcp_thread_session_traces_responses(self, _):
+        from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import trace_http_response
+        provider = GcpArtifactRegistryProvider(
+            credentials=Credentials(google_credentials_object=Mock(), authorized_session=requests.Session()),
+            project="project", region_name="us", repository="repo")
+
+        assert provider.get_session().hooks["response"].count(trace_http_response) == 1
 
     def test_default_resource_filename_uses_last_url_segment(self):
         provider = FakeProvider()

@@ -683,6 +683,28 @@ class TestDirectUrlResolution:
         response.json.return_value = {"items": []}
         return response
 
+    @pytest.mark.parametrize("registry_url", [
+        "https://mock.artifactory/artifactory", "https://mock.artifactory/artifactory/"])
+    @patch('requests.sessions.Session.get')
+    def test_artifactory_search_url_ignores_a_trailing_slash(self, session_get, registry_url):
+        session_get.return_value = self._gavc_response()
+
+        ArtifactoryProvider(registry_url=registry_url).search_artifacts(
+            Artifact(group_id="com.example", artifact_id="demo", version="1.*", extension="json"))
+
+        assert session_get.call_args.kwargs["url"] == "https://mock.artifactory/artifactory/api/search/gavc"
+
+    @pytest.mark.parametrize("registry_url", [
+        "https://mock.nexus", "https://mock.nexus/", "https://mock.nexus/repository", "https://mock.nexus/repository/"])
+    @patch('requests.sessions.Session.get')
+    def test_nexus_search_url_is_at_the_server_root(self, session_get, registry_url):
+        session_get.return_value = self._nexus_empty_search_response()
+
+        NexusProvider(registry_url=registry_url).search_artifacts(
+            Artifact(group_id="com.example", artifact_id="demo", version="1.*", extension="json"))
+
+        assert session_get.call_args.kwargs["url"] == "https://mock.nexus/service/rest/v1/search/assets"
+
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
     def test_provider_without_repositories_uses_search(self, session_get, session_head, caplog):
@@ -777,6 +799,40 @@ class TestDirectUrlResolution:
         assert result.matches[0].repository == "libs-release-local"
         assert result.matches[0].resolved_version is None
         assert "specific" not in session_get.call_args.kwargs["params"]
+
+    @patch('requests.sessions.Session.head')
+    @patch('requests.sessions.Session.get')
+    @pytest.mark.parametrize("status_code, level", [(404, "INFO"), (410, "INFO"), (500, "WARNING"), (503, "WARNING")])
+    def test_direct_miss_is_logged_with_its_status_at_a_level_by_status(self, session_get, session_head, caplog,
+                                                                        status_code, level):
+        session_head.return_value = self._head(status_code=status_code)
+        session_get.return_value = self._gavc_response("1.0.0")
+        finder = ArtifactFinder(artifact_provider=ArtifactoryProvider(
+            registry_url="http://mock.artifactory/artifactory", repositories=["libs-release-local"]))
+
+        with caplog.at_level("INFO"):
+            finder.find_artifact_urls(group_id="com.example", artifact_id="demo", version="1.0.0", extension="json")
+
+        records = [record for record in caplog.records if record.getMessage().startswith("Artifact is not available")]
+        assert [(record.levelname, record.getMessage()) for record in records] == [(level, (
+            "Artifact is not available at 'http://mock.artifactory/artifactory/libs-release-local/com/example/"
+            f"demo/1.0.0/demo-1.0.0.json': HTTP {status_code}"))]
+
+    @patch('requests.sessions.Session.head')
+    @patch('requests.sessions.Session.get')
+    def test_direct_url_logs_carry_no_user_info(self, session_get, session_head, caplog):
+        session_head.side_effect = [self._head(status_code=404), self._head(status_code=403), self._head()]
+        session_get.return_value = self._gavc_response("1.0.0")
+        provider = ArtifactoryProvider(registry_url="https://url-user:url-password@mock.artifactory/artifactory",
+                                       repositories=["missing", "forbidden", "libs-release-local"])
+
+        with caplog.at_level("INFO"):
+            provider.search_artifacts(Artifact(group_id="com.example", artifact_id="demo", version="1.0.0", extension="json"))
+
+        assert "https://mock.artifactory/artifactory/missing/com/example/demo/1.0.0/demo-1.0.0.json': HTTP 404" in caplog.text
+        assert "https://mock.artifactory/artifactory/forbidden/com/example/demo/1.0.0/demo-1.0.0.json' returned HTTP 403" in caplog.text
+        assert "direct URL: https://mock.artifactory/artifactory/libs-release-local/" in caplog.text
+        assert "url-password" not in caplog.text
 
     @patch('requests.sessions.Session.head')
     @patch('requests.sessions.Session.get')
@@ -906,6 +962,24 @@ class TestDirectUrlResolution:
         ]
         assert result.matches[0].repository == "maven-public"
         assert result.matches[0].resolved_version is None
+        session_get.assert_not_called()
+
+    @patch('requests.sessions.Session.head')
+    @patch('requests.sessions.Session.get')
+    def test_nexus_first_match_stops_at_the_first_repository_and_skips_browse_fallback(self, session_get, session_head):
+        session_head.side_effect = lambda url, **kwargs: self._head(200 if "/maven-releases/" in url else 404)
+        finder = ArtifactFinder(artifact_provider=NexusProvider(
+            registry_url="https://mock.nexus.url",
+            repositories=["maven-snapshots", "maven-releases", "maven-public"]))
+
+        urls = finder.find_artifact_urls(group_id="com.example", artifact_id="demo", version="1.0.0",
+                                         extension="json", first_match=True)
+
+        assert urls == ["https://mock.nexus.url/repository/maven-releases/com/example/demo/1.0.0/demo-1.0.0.json"]
+        assert [call.args[0] for call in session_head.call_args_list] == [
+            "https://mock.nexus.url/repository/maven-snapshots/com/example/demo/1.0.0/demo-1.0.0.json",
+            "https://mock.nexus.url/repository/maven-releases/com/example/demo/1.0.0/demo-1.0.0.json",
+        ]
         session_get.assert_not_called()
 
     def test_invalid_repositories_config_raises(self):

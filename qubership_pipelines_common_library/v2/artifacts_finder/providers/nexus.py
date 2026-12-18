@@ -43,11 +43,12 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
         return self.generic_download(resource_url=resource_url, local_path=local_path)
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None,
-                         repositories: str | list[str] = None, **kwargs) -> ArtifactSearchResult:
+                         repositories: str | list[str] = None, first_match: bool = False,
+                         **kwargs) -> ArtifactSearchResult:
         if artifact.has_version_wildcard():
             return ArtifactSearchResult(matches=self._search_wildcard_versions(artifact, latest=latest, comparer=comparer), method="search")
 
-        if direct_matches := self._resolve_direct_matches(artifact, repositories):
+        if direct_matches := self._resolve_direct_matches(artifact, repositories, first_match=first_match):
             return ArtifactSearchResult(matches=direct_matches, method="direct")
 
         search_params = self._base_search_params(artifact)
@@ -65,9 +66,13 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
     def get_provider_name(self) -> str:
         return "nexus"
 
+    def _server_root(self) -> str:
+        """Return `registry_url` without a trailing slash or `/repository`: the root that the REST API sits under."""
+        return self.registry_url.rstrip("/").removesuffix("/repository")
+
     def _build_content_bases(self, keys: list[str]) -> list[RepositoryContentBase]:
         root = self.registry_url.rstrip("/")
-        host_root = root.removesuffix("/repository")
+        host_root = self._server_root()
         content_root = root if root.endswith("/repository") else f"{root}/repository"
         # Legacy fallback for older Nexus instances where the normal content index is unavailable.
         browse_root = f"{host_root}/service/rest/repository/browse"
@@ -103,7 +108,7 @@ class NexusProvider(MavenDirectResolutionMixin, ArtifactProvider):
         continuation_token = None
         while True:
             page_params = {**search_params, **({"continuationToken": continuation_token} if continuation_token else {})}
-            search_url = f"{self.registry_url}{self.SEARCH_ASSETS_PATH}"
+            search_url = f"{self._server_root()}{self.SEARCH_ASSETS_PATH}"
             try:
                 response = self.get_session().get(url=search_url, params=page_params, timeout=self.timeout)
             except requests.RequestException as e:

@@ -40,11 +40,12 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         return self.generic_download(resource_url=resource_url, local_path=local_path)
 
     def search_artifacts(self, artifact: Artifact, latest: bool = False, comparer=None,
-                         repositories: str | list[str] = None, **kwargs) -> ArtifactSearchResult:
+                         repositories: str | list[str] = None, first_match: bool = False,
+                         **kwargs) -> ArtifactSearchResult:
         if artifact.has_version_wildcard():
             return ArtifactSearchResult(matches=self._search_wildcard_versions(artifact, latest=latest, comparer=comparer), method="search")
 
-        if direct_matches := self._resolve_direct_matches(artifact, repositories):
+        if direct_matches := self._resolve_direct_matches(artifact, repositories, first_match=first_match):
             return ArtifactSearchResult(matches=direct_matches, method="direct")
 
         is_timestamped_snapshot = artifact.is_timestamped_snapshot()
@@ -95,7 +96,7 @@ class ArtifactoryProvider(MavenDirectResolutionMixin, ArtifactProvider):
         return matches
 
     def _gavc_search(self, search_params: dict, artifact_id: str) -> list[dict]:
-        search_api_url = f"{self.registry_url}/api/search/gavc"
+        search_api_url = f"{self.registry_url.rstrip('/')}/api/search/gavc"
         logging.debug(f"Search URL: {search_api_url}"f"\nSearch Parameters: {search_params}")
         try:
             response = self.get_session().get(url=search_api_url, params=search_params, timeout=self.timeout)

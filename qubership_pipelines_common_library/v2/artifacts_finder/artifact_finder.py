@@ -70,18 +70,21 @@ class ArtifactFinder:
 
     def find_artifact_urls(self, artifact_id: str = None, version: str = None, group_id: str = None,
                            extension: str = "jar", artifact: Artifact = None, latest: bool = False,
-                           repositories: str | list[str] = None) -> list[str]:
+                           repositories: str | list[str] = None, first_match: bool = False) -> list[str]:
         """
         :param version: Supports asterisk-wildcard (e.g. "main-*-RELEASE")
         :param latest: Will try to determine and return only the latest version among all versions found when searching for wildcard-containing version
         :param repositories: Ordered repository keys for direct URL resolution with exact coordinates. Only the Artifactory and Nexus providers use it.
+        :param first_match: With exact coordinates, stop direct URL resolution at the first repository that holds the artifact instead of checking every repository. Only the Artifactory, Nexus and Maven HTTP providers use it.
         """
         if not artifact:
             artifact = Artifact(group_id=group_id, artifact_id=artifact_id, version=version, extension=extension)
         if not artifact.artifact_id or not artifact.version:
             raise Exception("Artifact 'artifact_id' and 'version' must be specified!")
         logging.debug(f"Searching for '{artifact.artifact_id}:{artifact.version}' in {self.provider.get_provider_name()}...")
-        return self.provider.search_artifacts(artifact=artifact, latest=latest, comparer=self.comparer, repositories=repositories).urls
+        search_kwargs = {"first_match": True} if first_match else {}
+        return self.provider.search_artifacts(artifact=artifact, latest=latest, comparer=self.comparer,
+                                              repositories=repositories, **search_kwargs).urls
 
     def download_artifact(self, resource_url: str, local_path: str | Path, artifact: Artifact = None):
         from qubership_pipelines_common_library.v1.utils.utils_file import UtilsFile
@@ -97,7 +100,8 @@ class ArtifactFinder:
                                  download_dir: str | Path,
                                  repositories: str | list[str] = None,
                                  failfast: bool = False,
-                                 max_workers: int = 8) -> BulkDownloadReport:
+                                 max_workers: int = 8,
+                                 first_match: bool = False) -> BulkDownloadReport:
         """Resolve and download several artifacts, returning one result per request. The search resolves wildcard
         version to its newest match, a snapshot resolves to its latest build.
 
@@ -109,18 +113,28 @@ class ArtifactFinder:
         With ``failfast=True``, the first artifact that is not found or fails stops new work; calls already running
         finish, the rest are marked skipped, the report is logged, and ``BulkArtifactDownloadError`` carrying the
         report is raised.
+
+        A request that sets ``provider`` is resolved and downloaded by that provider instead of the finder's, so one
+        call can serve artifacts of several registries. Each such provider gets a connection pool of ``max_workers``.
+
+        With ``first_match=True``, direct URL resolution of exact coordinates stops at the first repository that holds
+        the artifact instead of checking every repository (see ``find_artifact_urls``). Off by default.
         """
-        return await BulkArtifactDownloader(self, download_dir, repositories=repositories, failfast=failfast, max_workers=max_workers).run(artifacts)
+        return await BulkArtifactDownloader(self, download_dir, repositories=repositories, failfast=failfast,
+                                            max_workers=max_workers, first_match=first_match).run(artifacts)
 
     def download_artifacts_sync(self,
                                 artifacts: list[ArtifactRequest],
                                 download_dir: str | Path,
                                 repositories: str | list[str] = None,
                                 failfast: bool = False,
-                                max_workers: int = 8) -> BulkDownloadReport:
+                                max_workers: int = 8,
+                                first_match: bool = False) -> BulkDownloadReport:
         """Run ``download_artifacts`` and wait for its report."""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(self.download_artifacts(artifacts=artifacts, download_dir=download_dir, repositories=repositories, failfast=failfast, max_workers=max_workers))
+            return asyncio.run(self.download_artifacts(artifacts=artifacts, download_dir=download_dir,
+                                                       repositories=repositories, failfast=failfast,
+                                                       max_workers=max_workers, first_match=first_match))
         raise RuntimeError("`download_artifacts_sync` cannot be called from a running event loop; `await download_artifacts` instead")
