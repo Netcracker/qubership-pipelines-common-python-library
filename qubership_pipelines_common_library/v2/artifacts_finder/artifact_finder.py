@@ -114,6 +114,9 @@ class ArtifactFinder:
         finish, the rest are marked skipped, the report is logged, and ``BulkArtifactDownloadError`` carrying the
         report is raised.
 
+        A request that sets ``provider`` is resolved and downloaded by that provider instead of the finder's, so one
+        call can serve artifacts of several registries. Each such provider gets a connection pool of ``max_workers``.
+
         With ``first_match=True``, direct URL resolution of exact coordinates stops at the first repository that holds
         the artifact instead of checking every repository (see ``find_artifact_urls``). Off by default.
         """
