@@ -117,6 +117,10 @@ class ArtifactFinder:
         A request that sets ``provider`` is resolved and downloaded by that provider instead of the finder's, so one
         call can serve artifacts of several registries. Each such provider gets a connection pool of ``max_workers``.
 
+        A request that sets ``url`` instead of an ``artifact`` skips the search and downloads that URL, through its
+        own provider when it sets one: a caller that already knows where a file sits (a Helm chart named by a
+        deployment descriptor, say) needs no resolution and takes no ``repositories``.
+
         With ``first_match=True``, direct URL resolution of exact coordinates stops at the first repository that holds
         the artifact instead of checking every repository (see ``find_artifact_urls``). Off by default.
         """

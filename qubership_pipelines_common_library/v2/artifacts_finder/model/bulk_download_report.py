@@ -110,12 +110,13 @@ class BulkDownloadReport:
             },
             "results": [
                 {
-                    "artifact": {
+                    "artifact": None if result.request.artifact is None else {
                         "group_id": result.request.artifact.group_id,
                         "artifact_id": result.request.artifact.artifact_id,
                         "version": result.request.artifact.version,
                         "extension": result.request.artifact.extension,
                     },
+                    "url": result.request.url,
                     "repositories": result.request.repositories,
                     "target_path": str(result.request.target_path) if result.request.target_path else None,
                     "status": result.status.value,

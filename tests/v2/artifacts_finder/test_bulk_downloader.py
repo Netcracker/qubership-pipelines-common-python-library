@@ -1051,6 +1051,105 @@ class TestProviderSessionsAndFilenames:
         assert new_session.headers["X-Test"] == "header-value"
 
 
+class TestBulkUrlRequests:
+
+    def test_url_request_downloads_without_a_search(self, tmp_path):
+        provider = FakeProvider()
+        url = "https://registry.example/helm/app-1.0.0.tgz"
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(url=url, target_path="chart.tgz")], tmp_path))
+
+        result = report.results[0]
+        assert result.status == BulkDownloadStatus.DOWNLOADED
+        assert result.local_path == tmp_path / "chart.tgz"
+        assert result.local_path.read_text() == f"content of {url}"
+        assert result.resolution_method == "url"
+        assert provider.search_calls == []
+        assert [call[0] for call in provider.download_calls] == [url]
+
+    def test_url_request_goes_to_its_own_provider(self, tmp_path):
+        first, second = FakeProvider(name="first"), FakeProvider(name="second")
+
+        asyncio.run(finder_with(first).download_artifacts(
+            [ArtifactRequest(url="https://second.example/app-1.0.0.tgz", target_path="app.tgz", provider=second)],
+            tmp_path))
+
+        assert first.download_calls == []
+        assert [call[0] for call in second.download_calls] == ["https://second.example/app-1.0.0.tgz"]
+
+    def test_url_and_coordinate_requests_share_one_call(self, tmp_path):
+        provider = FakeProvider()
+        one = artifact("one")
+        register(provider, one)
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(one), ArtifactRequest(url="https://registry.example/app-1.0.0.tgz",
+                                                   target_path="app.tgz")], tmp_path))
+
+        assert [result.status for result in report.results] == [BulkDownloadStatus.DOWNLOADED] * 2
+        assert len(provider.search_calls) == 1
+
+    def test_url_request_without_target_path_uses_the_url_file_name(self, tmp_path):
+        provider = FakeProvider()
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(url="https://registry.example/helm/app-1.0.0.tgz")], tmp_path))
+
+        assert report.results[0].local_path == tmp_path / "app-1.0.0.tgz"
+
+    def test_two_url_requests_to_one_target_download_once(self, tmp_path):
+        provider = FakeProvider()
+        url = "https://registry.example/app-1.0.0.tgz"
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(url=url, target_path="app.tgz"), ArtifactRequest(url=url, target_path="app.tgz")],
+            tmp_path))
+
+        assert [result.status for result in report.results] == [BulkDownloadStatus.DOWNLOADED,
+                                                               BulkDownloadStatus.SKIPPED]
+        assert len(provider.download_calls) == 1
+
+    def test_failed_url_download_keeps_no_file(self, tmp_path):
+        provider = FakeProvider()
+        url = "https://registry.example/app-1.0.0.tgz"
+        provider.download_errors = {url}
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(url=url, target_path="app.tgz")], tmp_path))
+
+        assert report.results[0].status == BulkDownloadStatus.FAILED
+        assert "download failed" in report.results[0].error
+        assert not (tmp_path / "app.tgz").exists()
+
+    def test_url_request_refuses_an_artifact(self, tmp_path):
+        provider = FakeProvider()
+        finder = finder_with(provider)
+
+        with pytest.raises(Exception, match="downloaded as it stands"):
+            asyncio.run(finder.download_artifacts(
+                [ArtifactRequest(artifact("one"), url="https://registry.example/app.tgz")], tmp_path))
+
+    def test_url_request_refuses_repositories(self, tmp_path):
+        provider = FakeProvider()
+
+        with pytest.raises(Exception, match="downloaded as it stands"):
+            asyncio.run(finder_with(provider).download_artifacts(
+                [ArtifactRequest(url="https://registry.example/app.tgz", repositories=["repo"])], tmp_path))
+
+    def test_empty_url_is_refused(self, tmp_path):
+        provider = FakeProvider()
+
+        with pytest.raises(Exception, match="non-empty URL"):
+            asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest(url="  ")], tmp_path))
+
+    def test_request_without_artifact_or_url_is_refused(self, tmp_path):
+        provider = FakeProvider()
+
+        with pytest.raises(Exception, match="must be specified"):
+            asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest()], tmp_path))
+
+
 class TestBulkReportModel:
 
     def test_plain_string_status_is_coerced(self, tmp_path):
