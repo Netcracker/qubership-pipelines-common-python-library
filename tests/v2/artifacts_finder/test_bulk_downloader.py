@@ -851,6 +851,36 @@ class TestProviderSessionsAndFilenames:
         assert adapter._pool_maxsize == 30
         assert adapter.max_retries.total == 5
 
+    def test_pool_cap_limits_the_pool_and_makes_it_wait(self):
+        provider = FakeProvider(params={"pool_max_connections": 5, "pool_maxsize": 7})
+
+        provider.configure_connection_pool(50)
+        adapter = provider._session.adapters["https://"]
+
+        assert adapter._pool_maxsize == 5
+        assert adapter._pool_block is True
+
+    def test_pool_without_cap_keeps_growing_and_never_waits(self):
+        provider = FakeProvider(params={"pool_maxsize": 7})
+
+        provider.configure_connection_pool(50)
+        adapter = provider._session.adapters["https://"]
+
+        assert adapter._pool_maxsize == 50
+        assert adapter._pool_block is False
+
+    def test_bulk_run_keeps_the_pool_at_the_cap(self, tmp_path):
+        provider = FakeProvider(params={"pool_max_connections": 5})
+        one = artifact("one")
+        register(provider, one)
+
+        asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(one)], tmp_path, max_workers=16))
+
+        adapter = provider._session.adapters["https://"]
+        assert adapter._pool_maxsize == 5
+        assert adapter._pool_block is True
+
     def test_retries_are_disabled_by_default(self):
         provider = FakeProvider()
 

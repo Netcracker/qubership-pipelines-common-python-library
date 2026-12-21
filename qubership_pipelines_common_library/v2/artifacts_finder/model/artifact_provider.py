@@ -43,9 +43,14 @@ class ArtifactProviderError(Exception):
 class ArtifactProvider(ABC):
     """Base class for all artifact providers.
 
-    Provider ``params`` may set ``timeout`` in seconds, ``verify``, ``pool_connections``, ``pool_maxsize``, and
-    ``max_retries``. Requests time out after 30 seconds when ``timeout`` is unset. A positive ``max_retries`` enables
-    retries for transient connection and server failures; a value of 0 disables retries.
+    Provider ``params`` may set ``timeout`` in seconds, ``verify``, ``pool_connections``, ``pool_maxsize``,
+    ``pool_max_connections`` and ``max_retries``. Requests time out after 30 seconds when ``timeout`` is unset. A
+    positive ``max_retries`` enables retries for transient connection and server failures; a value of 0 disables
+    retries.
+
+    ``pool_max_connections`` caps the connections this provider keeps to one registry. The pool then blocks, so a
+    caller more parallel than the cap waits for a connection of the run instead of opening one that is closed on
+    return. A request that waits longer than its connect timeout over a full pool fails as an empty pool.
     """
 
     DEFAULT_POOL_CONNECTIONS = 10
@@ -72,6 +77,10 @@ class ArtifactProvider(ABC):
         self._thread_local = threading.local()
         self._pool_connections = max(1, int(self.params.get("pool_connections", self.DEFAULT_POOL_CONNECTIONS)))
         self._pool_maxsize = max(1, int(self.params.get("pool_maxsize", self.DEFAULT_POOL_MAXSIZE)))
+        self._pool_cap = max(0, int(self.params.get("pool_max_connections", 0) or 0))
+        self._pool_block = self._pool_cap > 0
+        if self._pool_cap:
+            self._pool_maxsize = min(self._pool_maxsize, self._pool_cap)
         self._apply_pool_settings(self._session)
         self._session.hooks["response"].append(trace_http_response)
 
@@ -83,7 +92,7 @@ class ArtifactProvider(ABC):
                     pool_connections=self._pool_connections,
                     pool_maxsize=self._pool_maxsize,
                     max_retries=self._retry_policy(adapter.max_retries),
-                    pool_block=getattr(adapter, "_pool_block", False),
+                    pool_block=self._pool_block,
                 ))
 
     def _retry_policy(self, existing: Retry | int | None) -> Retry | int | None:
@@ -106,12 +115,20 @@ class ArtifactProvider(ABC):
         )
 
     def configure_connection_pool(self, max_connections: int) -> None:
-        """Raise the shared connection pool size to at least `max_connections`"""
+        """Raise the shared connection pool size to at least `max_connections`, never over `pool_max_connections`.
+
+        Without a cap the pool follows the parallelism of the caller, so a run of N workers opens N connections
+        to the registry and pays the setup of a connection N times. With a cap the pool stops at it and waits on
+        it: the workers past the cap take a connection the run already opened instead of opening one that the
+        pool closes on return.
+        """
         max_connections = max(1, int(max_connections))
+        if self._pool_cap:
+            max_connections = min(max_connections, self._pool_cap)
         if max_connections <= self._pool_connections and max_connections <= self._pool_maxsize:
             return
         self._pool_connections = max(self._pool_connections, max_connections)
-        self._pool_maxsize = max(self._pool_maxsize, max_connections)
+        self._pool_maxsize = max_connections if self._pool_cap else max(self._pool_maxsize, max_connections)
         self._apply_pool_settings(self._session)
         template = self._session_template()
         if template is not self._session:
