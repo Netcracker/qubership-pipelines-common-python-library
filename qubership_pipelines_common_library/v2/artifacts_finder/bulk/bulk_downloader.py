@@ -6,7 +6,7 @@ import time
 import uuid
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
@@ -272,7 +272,16 @@ class BulkArtifactDownloader:
                 raise TypeError("Bulk artifacts must be ArtifactRequest instances")
             if not request.artifact.artifact_id or not request.artifact.version:
                 raise Exception("Artifact 'artifact_id' and 'version' must be specified!")
-            self._validate_repositories(request.repositories, f"Artifact '{request.artifact.artifact_id}' repositories")
+            label = f"Artifact '{request.artifact.artifact_id}' repositories"
+            if isinstance(request.repositories, dict):
+                normalized = {}
+                for provider_label, keys in request.repositories.items():
+                    if not isinstance(provider_label, str) or not provider_label.strip():
+                        raise Exception(f"{label} must use non-empty provider labels as keys")
+                    normalized[provider_label] = self._validate_repositories(keys, f"{label} of '{provider_label}'")
+                request = replace(request, repositories=normalized)
+            else:
+                self._validate_repositories(request.repositories, label)
             requests.append(request)
         return requests
 

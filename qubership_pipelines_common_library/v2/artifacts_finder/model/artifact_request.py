@@ -17,8 +17,12 @@ class ArtifactRequest:
     `provider` routes the request to its own registry; without it the request uses the provider of the finder. One
     bulk run can so serve artifacts of several registries, each through the provider, and the connection pool, of
     its registry.
+
+    `repositories` takes ordered repository keys, or a dict of provider label to repository keys: a dict is a scope
+    for a `MultiArtifactProvider` built from a dict, and the request is then resolved only by the named providers,
+    each with its own keys.
     """
     artifact: Artifact
-    repositories: str | list[str] | None = None
+    repositories: str | list[str] | dict[str, str | list[str]] | None = None
     target_path: str | Path | None = None
     provider: ArtifactProvider | None = None

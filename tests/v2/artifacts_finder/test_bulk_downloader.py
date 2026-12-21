@@ -427,6 +427,33 @@ class TestBulkDownload:
 
         assert routed._session.adapters["https://"]._pool_maxsize == 12
 
+    def test_scoped_repositories_reach_only_the_named_labeled_provider(self, tmp_path):
+        default, first, second = FakeProvider(name="default"), FakeProvider(name="first"), FakeProvider(name="second")
+        one = artifact("one")
+        register(second, one)
+        group = MultiArtifactProvider({"first": first, "second": second})
+
+        report = finder_with(default).download_artifacts_sync(
+            [ArtifactRequest(one, repositories={"second": [" second-repo "]}, provider=group)], tmp_path)
+
+        assert report.results[0].status is BulkDownloadStatus.DOWNLOADED
+        assert first.search_calls == []
+        assert second.search_calls[0]["kwargs"]["repositories"] == ["second-repo"]
+
+    def test_scoped_unknown_label_fails_the_request(self, tmp_path):
+        default, first = FakeProvider(name="default"), FakeProvider(name="first")
+        one = artifact("one")
+        register(first, one)
+        group = MultiArtifactProvider({"first": first})
+
+        report = finder_with(default).download_artifacts_sync(
+            [ArtifactRequest(one, repositories={"nope": ["r"]}, provider=group)], tmp_path)
+
+        assert report.results[0].status is BulkDownloadStatus.FAILED
+        assert "Unknown provider 'nope'" in report.results[0].error
+        assert first.search_calls == []
+        assert default.search_calls == []
+
     def test_unavailable_request_provider_fails_only_its_own_artifacts(self, tmp_path):
         default, broken, healthy = FakeProvider(name="default"), FakeProvider(name="broken"), FakeProvider(name="healthy")
         one, two, three = artifact("one"), artifact("two"), artifact("three")

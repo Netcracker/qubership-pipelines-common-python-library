@@ -601,6 +601,90 @@ class TestMultipleProviders:
         provider.download_artifact.assert_called_once()
 
 
+class TestScopedRepositories:
+
+    @staticmethod
+    def provider(name, urls=None, error=None):
+        provider = Mock(spec=ArtifactProvider)
+        provider.get_provider_name.return_value = name
+        if error is not None:
+            provider.search_artifacts.side_effect = error
+        else:
+            provider.search_artifacts.return_value = ArtifactSearchResult(
+                matches=[ArtifactMatch(url=url) for url in urls or []])
+        return provider
+
+    def test_dict_constructor_keeps_providers_in_label_order(self):
+        first, second = self.provider("first"), self.provider("second")
+
+        group = MultiArtifactProvider({"first": first, "second": second})
+
+        assert group.providers == [first, second]
+
+    def test_scoped_repositories_consult_only_the_named_provider(self):
+        first = self.provider("first", ["https://first.example/demo.json"])
+        second = self.provider("second", ["https://second.example/demo.json"])
+        finder = ArtifactFinder(artifact_provider=MultiArtifactProvider({"first": first, "second": second}))
+
+        urls = finder.find_artifact_urls(artifact_id="demo", version="1.0.0", repositories={"second": ["rb"]})
+
+        assert urls == ["https://second.example/demo.json"]
+        first.search_artifacts.assert_not_called()
+        assert second.search_artifacts.call_args.kwargs["repositories"] == ["rb"]
+
+    def test_scoped_miss_does_not_fall_through_to_unnamed_provider(self):
+        first = self.provider("first", ["https://first.example/demo.json"])
+        second = self.provider("second")
+        finder = ArtifactFinder(artifact_provider=MultiArtifactProvider({"first": first, "second": second}))
+
+        urls = finder.find_artifact_urls(artifact_id="demo", version="1.0.0", repositories={"second": ["rb"]})
+
+        assert urls == []
+        first.search_artifacts.assert_not_called()
+
+    def test_scope_order_decides_the_winner(self):
+        first = self.provider("first", ["https://first.example/demo.json"])
+        second = self.provider("second", ["https://second.example/demo.json"])
+        finder = ArtifactFinder(artifact_provider=MultiArtifactProvider({"first": first, "second": second}))
+
+        urls = finder.find_artifact_urls(artifact_id="demo", version="1.0.0",
+                                         repositories={"second": ["rb"], "first": ["ra"]})
+
+        assert urls == ["https://second.example/demo.json"]
+
+    def test_scoped_error_falls_to_next_named_provider(self):
+        first = self.provider("first", ["https://first.example/demo.json"])
+        second = self.provider("second", error=RuntimeError("second exploded"))
+        finder = ArtifactFinder(artifact_provider=MultiArtifactProvider({"first": first, "second": second}))
+
+        urls = finder.find_artifact_urls(artifact_id="demo", version="1.0.0",
+                                         repositories={"second": ["rb"], "first": ["ra"]})
+
+        assert urls == ["https://first.example/demo.json"]
+
+    def test_single_named_provider_error_is_raised(self):
+        second = self.provider("second", error=RuntimeError("second exploded"))
+        finder = ArtifactFinder(artifact_provider=MultiArtifactProvider({"first": Mock(spec=ArtifactProvider),
+                                                                        "second": second}))
+
+        with pytest.raises(Exception, match="second exploded"):
+            finder.find_artifact_urls(artifact_id="demo", version="1.0.0", repositories={"second": ["rb"]})
+
+    def test_unknown_label_raises(self):
+        first = self.provider("first", ["https://first.example/demo.json"])
+        finder = ArtifactFinder(artifact_provider=MultiArtifactProvider({"first": first}))
+
+        with pytest.raises(ValueError, match="Unknown provider 'nope'"):
+            finder.find_artifact_urls(artifact_id="demo", version="1.0.0", repositories={"nope": ["r"]})
+
+    def test_list_built_group_rejects_scoped_repositories(self):
+        first, second = self.provider("first"), self.provider("second")
+        finder = ArtifactFinder(artifact_provider=MultiArtifactProvider([first, second]))
+
+        with pytest.raises(ValueError, match="labeled"):
+            finder.find_artifact_urls(artifact_id="demo", version="1.0.0", repositories={"first": ["ra"]})
+
+
 class TestErrorMessages:
 
     @patch('requests.sessions.Session.get')

@@ -151,7 +151,8 @@ def normalize_repository_keys(repositories: str | list[str] | None) -> list[str]
     if isinstance(repositories, str):
         repositories = [repositories]
     if not isinstance(repositories, (list, tuple)):
-        raise Exception("Artifact 'repositories' must be a repository key or a list of repository keys")
+        raise Exception("Artifact 'repositories' must be a repository key or a list of repository keys "
+                        "(a provider-labeled dict is only valid on a MultiArtifactProvider built from a dict)")
     keys = []
     for key in repositories:
         normalized = key.strip().strip("/") if isinstance(key, str) else ""
