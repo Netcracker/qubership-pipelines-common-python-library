@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
-from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import trace_http_response
+from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import trace_http_response, url_for_log
 
 
 @dataclass(frozen=True)
@@ -139,11 +139,13 @@ class ArtifactProvider(ABC):
         return requests.Request(method=method, url=url, params=params).prepare().url
 
     @classmethod
-    def _describe_http_response(cls, response, method: str = "GET", url: str = None, params: dict = None) -> str:
+    def _describe_http_response(cls, response, method: str = "GET", url: str = None, params: dict = None, redact_url: bool = False) -> str:
         """Return a one-line request/response description for an error report."""
         request_url = getattr(getattr(response, "request", None), "url", None)
         if not isinstance(request_url, str):
             request_url = cls._prepare_request_url(method, url, params) if url else ""
+        if redact_url and request_url:
+            request_url = url_for_log(request_url)
         reason = getattr(response, "reason", "")
         reason = reason if isinstance(reason, str) else ""
         body = getattr(response, "text", "")
@@ -153,13 +155,16 @@ class ArtifactProvider(ABC):
         return f"{method} {request_url} -> {status}{suffix}"
 
     @classmethod
-    def _http_error(cls, response, method: str = "GET", url: str = None, params: dict = None) -> ArtifactProviderError:
-        return ArtifactProviderError(cls._describe_http_response(response, method, url, params), status_code=response.status_code)
+    def _http_error(cls, response, method: str = "GET", url: str = None, params: dict = None, redact_url: bool = False) -> ArtifactProviderError:
+        return ArtifactProviderError(cls._describe_http_response(response, method, url, params, redact_url=redact_url), status_code=response.status_code)
 
     @classmethod
-    def _describe_request_error(cls, error: Exception, method: str, url: str, params: dict = None) -> str:
+    def _describe_request_error(cls, error: Exception, method: str, url: str, params: dict = None, redact_url: bool = False) -> str:
         """Return a one-line description of a request that raised before receiving a response."""
-        return f"{method} {cls._prepare_request_url(method, url, params)} failed: {error}"
+        description_url = cls._prepare_request_url(method, url, params)
+        if redact_url:
+            description_url = url_for_log(description_url)
+        return f"{method} {description_url} failed: {error}"
 
     def _session_template(self) -> requests.Session:
         return self._session
@@ -216,10 +221,10 @@ class ArtifactProvider(ABC):
         try:
             response = self.get_session().get(url=resource_url, timeout=self.timeout, stream=True)
         except requests.RequestException as e:
-            raise Exception(self._describe_request_error(e, "GET", resource_url)) from e
+            raise Exception(self._describe_request_error(e, "GET", resource_url, redact_url=True)) from e
         try:
             if response.status_code >= 400:
-                raise self._http_error(response, "GET", resource_url)
+                raise self._http_error(response, "GET", resource_url, redact_url=True)
             try:
                 with open(local_path, 'wb') as file:
                     for chunk in response.iter_content(chunk_size=self.DOWNLOAD_CHUNK_SIZE):
@@ -227,7 +232,7 @@ class ArtifactProvider(ABC):
             except BaseException as e:
                 Path(local_path).unlink(missing_ok=True)
                 if isinstance(e, requests.RequestException):
-                    raise Exception(self._describe_request_error(e, "GET", resource_url)) from e
+                    raise Exception(self._describe_request_error(e, "GET", resource_url, redact_url=True)) from e
                 raise
         finally:
             # A streamed response holds its connection until closed; closing returns it to the pool.

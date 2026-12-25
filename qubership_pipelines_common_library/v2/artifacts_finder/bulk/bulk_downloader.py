@@ -20,6 +20,7 @@ from qubership_pipelines_common_library.v2.artifacts_finder.model.bulk_download_
     BulkDownloadStatus,
 )
 from qubership_pipelines_common_library.v2.artifacts_finder.providers.multi_artifact_provider import MultiArtifactProvider
+from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import url_for_log
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.maven_direct_resolver import normalize_repository_keys
 
 SKIPPED_ERROR = "Skipped because an earlier artifact failed"
@@ -161,7 +162,7 @@ class BulkArtifactDownloader:
         url = match.url
         match_count = len(resolution.matches)
         if match_count > 1:
-            logging.warning("Artifact %s matched %s artifacts; selected %s", _describe_request(request), match_count, url)
+            logging.warning("Artifact %s matched %s artifacts; selected %s", _describe_request(request), match_count, url_for_log(url))
 
         try:
             target = self._target_path(provider, request, url)
@@ -262,7 +263,7 @@ class BulkArtifactDownloader:
         else:
             filename = provider.get_resource_filename(url)
             if not filename:
-                raise ValueError(f"Could not derive a file name from '{url}'")
+                raise ValueError(f"Could not derive a file name from '{url_for_log(url)}'")
             target = self._download_dir / filename
         if not target.name:
             raise ValueError(f"Invalid target path '{target}'")
@@ -366,7 +367,7 @@ def _describe_artifact(artifact: Artifact) -> str:
 
 
 def _describe_request(request: ArtifactRequest) -> str:
-    return f"url {request.url}" if request.url is not None else _describe_artifact(request.artifact)
+    return f"url {url_for_log(request.url)}" if request.url is not None else _describe_artifact(request.artifact)
 
 
 def _format_timing(result: BulkDownloadResult) -> str:

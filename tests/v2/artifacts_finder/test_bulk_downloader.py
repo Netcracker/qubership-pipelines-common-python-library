@@ -37,6 +37,7 @@ from qubership_pipelines_common_library.v2.artifacts_finder.providers.gcp_artifa
     GcpArtifactRegistryProvider,
 )
 from qubership_pipelines_common_library.v2.artifacts_finder.providers.multi_artifact_provider import MultiArtifactProvider
+from qubership_pipelines_common_library.v2.artifacts_finder.providers.nexus import NexusProvider
 
 
 class CustomAdapter(HTTPAdapter):
@@ -1148,6 +1149,49 @@ class TestBulkUrlRequests:
 
         with pytest.raises(Exception, match="must be specified"):
             asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest()], tmp_path))
+
+    def test_url_request_report_redacts_url_secrets(self, tmp_path, caplog):
+        provider = NexusProvider(registry_url="https://registry.example")
+        credentials = "user:secret-password@"
+        query = "?X-Amz-Signature=secret-signature"
+        ok_url = f"https://{credentials}registry.example/helm/app-1.0.0.tgz{query}"
+        refused_url = f"https://{credentials}registry.example/helm/refused-1.0.0.tgz{query}"
+        unreachable_url = f"https://{credentials}registry.example/helm/unreachable-1.0.0.tgz{query}"
+        nameless_url = f"https://{credentials}registry.example/helm/{query}"
+
+        ok_response = Mock(spec=requests.Response)
+        ok_response.status_code = 200
+        ok_response.request = Mock(url=ok_url)
+        ok_response.iter_content.return_value = [b"chart"]
+        refused_response = Mock(spec=requests.Response)
+        refused_response.status_code = 403
+        refused_response.reason = "Forbidden"
+        refused_response.text = "denied"
+        refused_response.request = Mock(url=refused_url)
+
+        def fake_get(url, **kwargs):
+            if url == refused_url:
+                return refused_response
+            if url == unreachable_url:
+                raise requests.exceptions.ConnectionError("connection refused")
+            return ok_response
+
+        with patch("requests.sessions.Session.get", side_effect=fake_get), caplog.at_level(logging.INFO):
+            report = asyncio.run(finder_with(provider).download_artifacts(
+                [ArtifactRequest(url=ok_url, target_path="app.tgz"),
+                 ArtifactRequest(url=refused_url, target_path="refused.tgz"),
+                 ArtifactRequest(url=unreachable_url, target_path="unreachable.tgz"),
+                 ArtifactRequest(url=nameless_url)], tmp_path))
+
+        assert [result.status for result in report.results] == [
+            BulkDownloadStatus.DOWNLOADED, BulkDownloadStatus.FAILED, BulkDownloadStatus.FAILED, BulkDownloadStatus.FAILED]
+        assert "url https://registry.example/helm/app-1.0.0.tgz ->" in caplog.text
+        assert "GET https://registry.example/helm/refused-1.0.0.tgz -> HTTP 403 Forbidden: denied" in caplog.text
+        assert "GET https://registry.example/helm/unreachable-1.0.0.tgz failed: connection refused" in caplog.text
+        assert "Could not derive a file name from 'https://registry.example/helm/'" in caplog.text
+        assert "secret-signature" not in caplog.text
+        assert "secret-password" not in caplog.text
+        assert "user:" not in caplog.text
 
 
 class TestBulkReportModel:
