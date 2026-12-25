@@ -37,6 +37,7 @@ from qubership_pipelines_common_library.v2.artifacts_finder.providers.gcp_artifa
     GcpArtifactRegistryProvider,
 )
 from qubership_pipelines_common_library.v2.artifacts_finder.providers.multi_artifact_provider import MultiArtifactProvider
+from qubership_pipelines_common_library.v2.artifacts_finder.providers.nexus import NexusProvider
 
 
 class CustomAdapter(HTTPAdapter):
@@ -389,6 +390,97 @@ class TestBulkDownload:
         asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest(one)], tmp_path))
 
         assert "repositories" not in provider.search_calls[0]["kwargs"]
+
+    def test_search_checks_every_repository_by_default(self, tmp_path):
+        provider = FakeProvider()
+        one = artifact("one")
+        register(provider, one)
+
+        asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest(one)], tmp_path))
+
+        assert "first_match" not in provider.search_calls[0]["kwargs"]
+
+    def test_request_provider_routes_each_artifact_to_its_registry(self, tmp_path):
+        default, first, second = FakeProvider(name="default"), FakeProvider(name="first"), FakeProvider(name="second")
+        one, two, three = artifact("one"), artifact("two"), artifact("three")
+        register(first, one)
+        register(second, two)
+        register(default, three)
+
+        report = finder_with(default).download_artifacts_sync(
+            [ArtifactRequest(one, provider=first), ArtifactRequest(two, provider=second), ArtifactRequest(three)],
+            tmp_path, first_match=True)
+
+        assert [result.provider_name for result in report.results] == ["first", "second", "default"]
+        assert [result.status for result in report.results] == [BulkDownloadStatus.DOWNLOADED] * 3
+        assert [call["artifact"].artifact_id for call in first.search_calls] == ["one"]
+        assert [call["artifact"].artifact_id for call in second.search_calls] == ["two"]
+        assert [call["artifact"].artifact_id for call in default.search_calls] == ["three"]
+        assert first.search_calls[0]["kwargs"]["first_match"] is True
+        assert [url for url, _ in first.download_calls] == [url_for(one)]
+
+    def test_request_providers_get_a_pool_of_max_workers(self, tmp_path):
+        default, routed = FakeProvider(name="default"), FakeProvider(name="routed")
+        one = artifact("one")
+        register(routed, one)
+
+        finder_with(default).download_artifacts_sync([ArtifactRequest(one, provider=routed)], tmp_path, max_workers=12)
+
+        assert routed._session.adapters["https://"]._pool_maxsize == 12
+
+    def test_scoped_repositories_reach_only_the_named_labeled_provider(self, tmp_path):
+        default, first, second = FakeProvider(name="default"), FakeProvider(name="first"), FakeProvider(name="second")
+        one = artifact("one")
+        register(second, one)
+        group = MultiArtifactProvider({"first": first, "second": second})
+
+        report = finder_with(default).download_artifacts_sync(
+            [ArtifactRequest(one, repositories={"second": [" second-repo "]}, provider=group)], tmp_path)
+
+        assert report.results[0].status is BulkDownloadStatus.DOWNLOADED
+        assert first.search_calls == []
+        assert second.search_calls[0]["kwargs"]["repositories"] == ["second-repo"]
+
+    def test_scoped_unknown_label_fails_the_request(self, tmp_path):
+        default, first = FakeProvider(name="default"), FakeProvider(name="first")
+        one = artifact("one")
+        register(first, one)
+        group = MultiArtifactProvider({"first": first})
+
+        report = finder_with(default).download_artifacts_sync(
+            [ArtifactRequest(one, repositories={"nope": ["r"]}, provider=group)], tmp_path)
+
+        assert report.results[0].status is BulkDownloadStatus.FAILED
+        assert "Unknown provider 'nope'" in report.results[0].error
+        assert first.search_calls == []
+        assert default.search_calls == []
+
+    def test_unavailable_request_provider_fails_only_its_own_artifacts(self, tmp_path):
+        default, broken, healthy = FakeProvider(name="default"), FakeProvider(name="broken"), FakeProvider(name="healthy")
+        one, two, three = artifact("one"), artifact("two"), artifact("three")
+        broken.results[("one", "1.0.0")] = ArtifactProviderError("rejected", status_code=401)
+        register(broken, two)
+        register(healthy, three)
+
+        report = finder_with(default).download_artifacts_sync(
+            [ArtifactRequest(one, provider=broken), ArtifactRequest(two, provider=broken),
+             ArtifactRequest(three, provider=healthy)], tmp_path, max_workers=1)
+
+        assert [result.status for result in report.results] == [
+            BulkDownloadStatus.FAILED, BulkDownloadStatus.FAILED, BulkDownloadStatus.DOWNLOADED]
+        assert "Provider 'broken' unavailable: authentication failed (HTTP 401)" in report.results[1].error
+        assert len(broken.search_calls) == 1
+        assert default.search_calls == []
+
+    def test_first_match_is_passed_to_every_search_when_asked(self, tmp_path):
+        provider = FakeProvider()
+        one, two = artifact("one"), artifact("two")
+        register(provider, one, two)
+
+        finder_with(provider).download_artifacts_sync([ArtifactRequest(one), ArtifactRequest(two)], tmp_path,
+                                                      first_match=True)
+
+        assert [call["kwargs"]["first_match"] for call in provider.search_calls] == [True, True]
 
     def test_report_keeps_input_order_when_completion_order_differs(self, tmp_path):
         provider = FakeProvider()
@@ -760,6 +852,36 @@ class TestProviderSessionsAndFilenames:
         assert adapter._pool_maxsize == 30
         assert adapter.max_retries.total == 5
 
+    def test_pool_cap_limits_the_pool_and_makes_it_wait(self):
+        provider = FakeProvider(params={"pool_max_connections": 5, "pool_maxsize": 7})
+
+        provider.configure_connection_pool(50)
+        adapter = provider._session.adapters["https://"]
+
+        assert adapter._pool_maxsize == 5
+        assert adapter._pool_block is True
+
+    def test_pool_without_cap_keeps_growing_and_never_waits(self):
+        provider = FakeProvider(params={"pool_maxsize": 7})
+
+        provider.configure_connection_pool(50)
+        adapter = provider._session.adapters["https://"]
+
+        assert adapter._pool_maxsize == 50
+        assert adapter._pool_block is False
+
+    def test_bulk_run_keeps_the_pool_at_the_cap(self, tmp_path):
+        provider = FakeProvider(params={"pool_max_connections": 5})
+        one = artifact("one")
+        register(provider, one)
+
+        asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(one)], tmp_path, max_workers=16))
+
+        adapter = provider._session.adapters["https://"]
+        assert adapter._pool_maxsize == 5
+        assert adapter._pool_block is True
+
     def test_retries_are_disabled_by_default(self):
         provider = FakeProvider()
 
@@ -867,6 +989,15 @@ class TestProviderSessionsAndFilenames:
         assert authorized_session.adapters["https://"].max_retries.total == 2
         assert provider.get_session().adapters["https://"].max_retries.total == 2
 
+    @patch('google.cloud.artifactregistry_v1.ArtifactRegistryClient')
+    def test_gcp_thread_session_traces_responses(self, _):
+        from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import trace_http_response
+        provider = GcpArtifactRegistryProvider(
+            credentials=Credentials(google_credentials_object=Mock(), authorized_session=requests.Session()),
+            project="project", region_name="us", repository="repo")
+
+        assert provider.get_session().hooks["response"].count(trace_http_response) == 1
+
     def test_default_resource_filename_uses_last_url_segment(self):
         provider = FakeProvider()
 
@@ -919,6 +1050,148 @@ class TestProviderSessionsAndFilenames:
         assert new_session.auth == ("user", "password")
         assert new_session.verify is False
         assert new_session.headers["X-Test"] == "header-value"
+
+
+class TestBulkUrlRequests:
+
+    def test_url_request_downloads_without_a_search(self, tmp_path):
+        provider = FakeProvider()
+        url = "https://registry.example/helm/app-1.0.0.tgz"
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(url=url, target_path="chart.tgz")], tmp_path))
+
+        result = report.results[0]
+        assert result.status == BulkDownloadStatus.DOWNLOADED
+        assert result.local_path == tmp_path / "chart.tgz"
+        assert result.local_path.read_text() == f"content of {url}"
+        assert result.resolution_method == "url"
+        assert provider.search_calls == []
+        assert [call[0] for call in provider.download_calls] == [url]
+
+    def test_url_request_goes_to_its_own_provider(self, tmp_path):
+        first, second = FakeProvider(name="first"), FakeProvider(name="second")
+
+        asyncio.run(finder_with(first).download_artifacts(
+            [ArtifactRequest(url="https://second.example/app-1.0.0.tgz", target_path="app.tgz", provider=second)],
+            tmp_path))
+
+        assert first.download_calls == []
+        assert [call[0] for call in second.download_calls] == ["https://second.example/app-1.0.0.tgz"]
+
+    def test_url_and_coordinate_requests_share_one_call(self, tmp_path):
+        provider = FakeProvider()
+        one = artifact("one")
+        register(provider, one)
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(one), ArtifactRequest(url="https://registry.example/app-1.0.0.tgz",
+                                                   target_path="app.tgz")], tmp_path))
+
+        assert [result.status for result in report.results] == [BulkDownloadStatus.DOWNLOADED] * 2
+        assert len(provider.search_calls) == 1
+
+    def test_url_request_without_target_path_uses_the_url_file_name(self, tmp_path):
+        provider = FakeProvider()
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(url="https://registry.example/helm/app-1.0.0.tgz")], tmp_path))
+
+        assert report.results[0].local_path == tmp_path / "app-1.0.0.tgz"
+
+    def test_two_url_requests_to_one_target_download_once(self, tmp_path):
+        provider = FakeProvider()
+        url = "https://registry.example/app-1.0.0.tgz"
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(url=url, target_path="app.tgz"), ArtifactRequest(url=url, target_path="app.tgz")],
+            tmp_path))
+
+        assert [result.status for result in report.results] == [BulkDownloadStatus.DOWNLOADED,
+                                                               BulkDownloadStatus.SKIPPED]
+        assert len(provider.download_calls) == 1
+
+    def test_failed_url_download_keeps_no_file(self, tmp_path):
+        provider = FakeProvider()
+        url = "https://registry.example/app-1.0.0.tgz"
+        provider.download_errors = {url}
+
+        report = asyncio.run(finder_with(provider).download_artifacts(
+            [ArtifactRequest(url=url, target_path="app.tgz")], tmp_path))
+
+        assert report.results[0].status == BulkDownloadStatus.FAILED
+        assert "download failed" in report.results[0].error
+        assert not (tmp_path / "app.tgz").exists()
+
+    def test_url_request_refuses_an_artifact(self, tmp_path):
+        provider = FakeProvider()
+        finder = finder_with(provider)
+
+        with pytest.raises(Exception, match="downloaded as it stands"):
+            asyncio.run(finder.download_artifacts(
+                [ArtifactRequest(artifact("one"), url="https://registry.example/app.tgz")], tmp_path))
+
+    def test_url_request_refuses_repositories(self, tmp_path):
+        provider = FakeProvider()
+
+        with pytest.raises(Exception, match="downloaded as it stands"):
+            asyncio.run(finder_with(provider).download_artifacts(
+                [ArtifactRequest(url="https://registry.example/app.tgz", repositories=["repo"])], tmp_path))
+
+    def test_empty_url_is_refused(self, tmp_path):
+        provider = FakeProvider()
+
+        with pytest.raises(Exception, match="non-empty URL"):
+            asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest(url="  ")], tmp_path))
+
+    def test_request_without_artifact_or_url_is_refused(self, tmp_path):
+        provider = FakeProvider()
+
+        with pytest.raises(Exception, match="must be specified"):
+            asyncio.run(finder_with(provider).download_artifacts([ArtifactRequest()], tmp_path))
+
+    def test_url_request_report_redacts_url_secrets(self, tmp_path, caplog):
+        provider = NexusProvider(registry_url="https://registry.example")
+        credentials = "user:secret-password@"
+        query = "?X-Amz-Signature=secret-signature"
+        ok_url = f"https://{credentials}registry.example/helm/app-1.0.0.tgz{query}"
+        refused_url = f"https://{credentials}registry.example/helm/refused-1.0.0.tgz{query}"
+        unreachable_url = f"https://{credentials}registry.example/helm/unreachable-1.0.0.tgz{query}"
+        nameless_url = f"https://{credentials}registry.example/helm/{query}"
+
+        ok_response = Mock(spec=requests.Response)
+        ok_response.status_code = 200
+        ok_response.request = Mock(url=ok_url)
+        ok_response.iter_content.return_value = [b"chart"]
+        refused_response = Mock(spec=requests.Response)
+        refused_response.status_code = 403
+        refused_response.reason = "Forbidden"
+        refused_response.text = "denied"
+        refused_response.request = Mock(url=refused_url)
+
+        def fake_get(url, **kwargs):
+            if url == refused_url:
+                return refused_response
+            if url == unreachable_url:
+                raise requests.exceptions.ConnectionError("connection refused")
+            return ok_response
+
+        with patch("requests.sessions.Session.get", side_effect=fake_get), caplog.at_level(logging.INFO):
+            report = asyncio.run(finder_with(provider).download_artifacts(
+                [ArtifactRequest(url=ok_url, target_path="app.tgz"),
+                 ArtifactRequest(url=refused_url, target_path="refused.tgz"),
+                 ArtifactRequest(url=unreachable_url, target_path="unreachable.tgz"),
+                 ArtifactRequest(url=nameless_url)], tmp_path))
+
+        assert [result.status for result in report.results] == [
+            BulkDownloadStatus.DOWNLOADED, BulkDownloadStatus.FAILED, BulkDownloadStatus.FAILED, BulkDownloadStatus.FAILED]
+        assert "url https://registry.example/helm/app-1.0.0.tgz ->" in caplog.text
+        assert "GET https://registry.example/helm/refused-1.0.0.tgz -> HTTP 403 Forbidden: denied" in caplog.text
+        assert "GET https://registry.example/helm/unreachable-1.0.0.tgz failed: connection refused" in caplog.text
+        assert "Could not derive a file name from 'https://registry.example/helm/'" in caplog.text
+        assert "secret-signature" not in caplog.text
+        assert "secret-password" not in caplog.text
+        assert "user:" not in caplog.text
 
 
 class TestBulkReportModel:

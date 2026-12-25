@@ -66,7 +66,7 @@ class TestDownloadArtifact:
         nexus_search.return_value = ArtifactSearchResult(matches=[ArtifactMatch(url="test_resource_url")])
         get_response = MagicMock()
         get_response.status_code = 200
-        get_response.content = TestDownloadArtifact.create_sample_zip()
+        get_response.iter_content.return_value = [TestDownloadArtifact.create_sample_zip()]
         session_get.return_value = get_response
 
         with pytest.raises(SystemExit) as exit_result:

@@ -6,7 +6,7 @@ import time
 import uuid
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from qubership_pipelines_common_library.v2.artifacts_finder.model.artifact import Artifact
@@ -20,6 +20,7 @@ from qubership_pipelines_common_library.v2.artifacts_finder.model.bulk_download_
     BulkDownloadStatus,
 )
 from qubership_pipelines_common_library.v2.artifacts_finder.providers.multi_artifact_provider import MultiArtifactProvider
+from qubership_pipelines_common_library.v2.artifacts_finder.utils.http_trace import url_for_log
 from qubership_pipelines_common_library.v2.artifacts_finder.utils.maven_direct_resolver import normalize_repository_keys
 
 SKIPPED_ERROR = "Skipped because an earlier artifact failed"
@@ -73,14 +74,15 @@ class BulkArtifactDownloader:
     """Resolves and downloads each artifact in a worker, one request per worker.
 
     Each worker resolves its request and downloads the first match immediately, so resolution and download of
-    different artifacts overlap. Providers are tried in the order configured on the finder; the winning provider
+    different artifacts overlap. A request with its own `provider` is resolved and downloaded by that provider; the
+    others by the provider of the finder, whose providers are tried in the configured order; the winning provider
     downloads its own URL. If two requests resolve to the same target, the first worker to claim it downloads and the
     other is skipped. With failfast, the first failed or not-found result stops new submissions; in-flight workers
     finish, including their downloads, and the remaining requests are marked skipped.
     """
 
     def __init__(self, finder, download_dir: str | Path, repositories: str | list[str] = None,
-                 failfast: bool = False, max_workers: int = 8):
+                 failfast: bool = False, max_workers: int = 8, first_match: bool = False):
         if max_workers < 1:
             raise ValueError("max_workers must be at least 1")
         self._finder = finder
@@ -89,6 +91,7 @@ class BulkArtifactDownloader:
         self._download_dir = Path(download_dir)
         self._default_repositories = self._validate_repositories(repositories, "Bulk 'repositories'")
         self._failfast = failfast
+        self._first_match = first_match
         self._max_workers = max_workers
 
     async def run(self, artifacts: list[ArtifactRequest]) -> BulkDownloadReport:
@@ -97,6 +100,9 @@ class BulkArtifactDownloader:
         if not requests:
             return self._finish(self._report([], started))
 
+        for provider in {id(request.provider): request.provider for request in requests
+                         if request.provider is not None and request.provider is not self._provider}.values():
+            provider.configure_connection_pool(self._max_workers)
         state = _RunState()
         pool = ThreadPoolExecutor(max_workers=self._max_workers, thread_name_prefix="artifact-bulk")
         try:
@@ -156,7 +162,7 @@ class BulkArtifactDownloader:
         url = match.url
         match_count = len(resolution.matches)
         if match_count > 1:
-            logging.warning("Artifact %s matched %s artifacts; selected %s", _describe_artifact(request.artifact), match_count, url)
+            logging.warning("Artifact %s matched %s artifacts; selected %s", _describe_request(request), match_count, url_for_log(url))
 
         try:
             target = self._target_path(provider, request, url)
@@ -192,7 +198,11 @@ class BulkArtifactDownloader:
         return result
 
     def _resolve(self, state: _RunState, request: ArtifactRequest) -> _Resolution:
-        provider_group = isinstance(self._provider, MultiArtifactProvider)
+        if request.url is not None:
+            return _Resolution(request=request, matches=[ArtifactMatch(url=request.url)], method="url",
+                               provider=request.provider or self._provider)
+        request_provider = request.provider or self._provider
+        provider_group = isinstance(request_provider, MultiArtifactProvider)
         try:
             repositories = request.repositories if request.repositories is not None else self._default_repositories
             search_kwargs = {
@@ -200,22 +210,24 @@ class BulkArtifactDownloader:
                 "latest": True,
                 "comparer": self._finder.comparer,
             }
+            if self._first_match:
+                search_kwargs["first_match"] = True
             if repositories is not None:
                 search_kwargs["repositories"] = repositories
             if provider_group:
                 search_kwargs["unavailable_providers"] = state.provider_failures.snapshot()
                 search_kwargs["on_provider_error"] = state.provider_failures.record
             else:
-                reason = state.provider_failures.reason(self._provider)
+                reason = state.provider_failures.reason(request_provider)
                 if reason is not None:
-                    return _Resolution(request=request, error=self._unavailable_error(self._provider, reason))
-            search_result = self._provider.search_artifacts(**search_kwargs)
-            provider = search_result.provider or self._provider
+                    return _Resolution(request=request, error=self._unavailable_error(request_provider, reason))
+            search_result = request_provider.search_artifacts(**search_kwargs)
+            provider = search_result.provider or request_provider
             return _Resolution(request=request, matches=search_result.matches,
                                method=search_result.method, provider=provider)
         except Exception as e:
             if not provider_group:
-                state.provider_failures.record(self._provider, e)
+                state.provider_failures.record(request_provider, e)
             return _Resolution(request=request, error=self._error_text(e))
 
     @staticmethod
@@ -251,7 +263,7 @@ class BulkArtifactDownloader:
         else:
             filename = provider.get_resource_filename(url)
             if not filename:
-                raise ValueError(f"Could not derive a file name from '{url}'")
+                raise ValueError(f"Could not derive a file name from '{url_for_log(url)}'")
             target = self._download_dir / filename
         if not target.name:
             raise ValueError(f"Invalid target path '{target}'")
@@ -262,11 +274,31 @@ class BulkArtifactDownloader:
         for request in artifacts:
             if not isinstance(request, ArtifactRequest):
                 raise TypeError("Bulk artifacts must be ArtifactRequest instances")
-            if not request.artifact.artifact_id or not request.artifact.version:
+            if request.url is not None:
+                self._validate_url(request)
+                if request.artifact is not None or request.repositories is not None:
+                    raise Exception("A request with a 'url' is downloaded as it stands: no artifact, no repositories")
+                requests.append(request)
+                continue
+            if not request.artifact or not request.artifact.artifact_id or not request.artifact.version:
                 raise Exception("Artifact 'artifact_id' and 'version' must be specified!")
-            self._validate_repositories(request.repositories, f"Artifact '{request.artifact.artifact_id}' repositories")
+            label = f"Artifact '{request.artifact.artifact_id}' repositories"
+            if isinstance(request.repositories, dict):
+                normalized = {}
+                for provider_label, keys in request.repositories.items():
+                    if not isinstance(provider_label, str) or not provider_label.strip():
+                        raise Exception(f"{label} must use non-empty provider labels as keys")
+                    normalized[provider_label] = self._validate_repositories(keys, f"{label} of '{provider_label}'")
+                request = replace(request, repositories=normalized)
+            else:
+                self._validate_repositories(request.repositories, label)
             requests.append(request)
         return requests
+
+    @staticmethod
+    def _validate_url(request: ArtifactRequest) -> None:
+        if not isinstance(request.url, str) or not request.url.strip():
+            raise Exception("Artifact 'url' must be a non-empty URL")
 
     @staticmethod
     def _validate_repositories(repositories: str | list[str] | None, label: str) -> list[str] | None:
@@ -309,11 +341,11 @@ class BulkArtifactDownloader:
         lines = ["\n## Bulk Download Report ##"]
 
         def error_line(result: BulkDownloadResult) -> str:
-            return f"  {_describe_artifact(result.request.artifact)} -> {result.error}{_format_timing(result)}"
+            return f"  {_describe_request(result.request)} -> {result.error}{_format_timing(result)}"
 
         sections = (
-            ("downloaded", BulkDownloadStatus.DOWNLOADED, lambda result: f"  {_describe_artifact(result.request.artifact)} -> {result.local_path}{_format_timing(result)}"),
-            ("not found", BulkDownloadStatus.NOT_FOUND, lambda result: f"  {_describe_artifact(result.request.artifact)}{_format_timing(result)}"),
+            ("downloaded", BulkDownloadStatus.DOWNLOADED, lambda result: f"  {_describe_request(result.request)} -> {result.local_path}{_format_timing(result)}"),
+            ("not found", BulkDownloadStatus.NOT_FOUND, lambda result: f"  {_describe_request(result.request)}{_format_timing(result)}"),
             ("failed", BulkDownloadStatus.FAILED, error_line),
             ("skipped", BulkDownloadStatus.SKIPPED, error_line),
         )
@@ -332,6 +364,10 @@ class BulkArtifactDownloader:
 def _describe_artifact(artifact: Artifact) -> str:
     group = f"{artifact.group_id}:" if artifact.group_id else ""
     return f"{group}{artifact.artifact_id}:{artifact.version} ({artifact.extension})"
+
+
+def _describe_request(request: ArtifactRequest) -> str:
+    return f"url {url_for_log(request.url)}" if request.url is not None else _describe_artifact(request.artifact)
 
 
 def _format_timing(result: BulkDownloadResult) -> str:
