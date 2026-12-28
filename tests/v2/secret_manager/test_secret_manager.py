@@ -3,6 +3,7 @@ import os
 
 from unittest.mock import MagicMock, patch
 from qubership_pipelines_common_library.v2.artifacts_finder.auth.hashicorp_vault_credentials import HashicorpVaultCredentialsProvider
+from qubership_pipelines_common_library.v2.artifacts_finder.auth.openbao_credentials import OpenBaoCredentialsProvider
 from qubership_pipelines_common_library.v2.artifacts_finder.model.credentials import Credentials
 from qubership_pipelines_common_library.v2.secret_manager.model.secret_provider import SecretProvider
 from qubership_pipelines_common_library.v2.secret_manager.providers.hashicorp_vault import HashicorpVaultProvider
@@ -172,6 +173,14 @@ class TestHashicorpVaultProvider:
             username="reader", password="s3cret",
         )
 
+    def test_init_with_jwt_logs_in(self, mock_hvac_client):
+        creds = Credentials(jwt="s.jwt", role="pipeline")
+        with patch("hvac.Client", return_value=mock_hvac_client) as client_class:
+            HashicorpVaultProvider(url="http://vault", credentials=creds)
+        assert "jwt" not in client_class.call_args.kwargs
+        assert "role" not in client_class.call_args.kwargs
+        mock_hvac_client.auth.jwt.jwt_login.assert_called_once_with(role="pipeline", jwt="s.jwt")
+
     def test_init_missing_url_raises(self):
         creds = Credentials(token="t")
         with patch.dict(os.environ, {}, clear=True):
@@ -330,6 +339,14 @@ class TestOpenBaoProvider:
             username="reader", password="s3cret",
         )
 
+    def test_init_with_jwt_logs_in(self, mock_hvac_client):
+        creds = Credentials(jwt="s.jwt", role="pipeline")
+        with patch("hvac.Client", return_value=mock_hvac_client) as client_class:
+            OpenBaoProvider(url="http://openbao", credentials=creds)
+        assert "jwt" not in client_class.call_args.kwargs
+        assert "role" not in client_class.call_args.kwargs
+        mock_hvac_client.auth.jwt.jwt_login.assert_called_once_with(role="pipeline", jwt="s.jwt")
+
 
 class TestHashicorpVaultCredentialsProvider:
     def test_with_env_vars_token(self):
@@ -347,6 +364,38 @@ class TestHashicorpVaultCredentialsProvider:
             assert creds.password == "env-pass"
             assert prov._auth_type == HashicorpVaultCredentialsProvider.AuthType.USERPASS
 
+    def test_with_jwt(self):
+        prov = HashicorpVaultCredentialsProvider().with_jwt(jwt="s.jwt", role="pipeline")
+        creds = prov.get_credentials()
+        assert creds.jwt == "s.jwt"
+        assert creds.role == "pipeline"
+        assert prov._auth_type == HashicorpVaultCredentialsProvider.AuthType.JWT
+
+    def test_with_env_vars_jwt(self):
+        with patch.dict(os.environ, {"VAULT_JWT_TOKEN": "env-jwt", "VAULT_ROLE": "pipeline"}, clear=True):
+            prov = HashicorpVaultCredentialsProvider().with_env_vars()
+            creds = prov.get_credentials()
+            assert creds.jwt == "env-jwt"
+            assert creds.role == "pipeline"
+            assert prov._auth_type == HashicorpVaultCredentialsProvider.AuthType.JWT
+
+    def test_with_env_vars_token_takes_precedence_over_jwt(self):
+        env = {"VAULT_TOKEN": "env-token", "VAULT_JWT_TOKEN": "env-jwt", "VAULT_ROLE": "pipeline"}
+        with patch.dict(os.environ, env, clear=True):
+            prov = HashicorpVaultCredentialsProvider().with_env_vars()
+            assert prov.token == "env-token"
+            assert prov._auth_type == HashicorpVaultCredentialsProvider.AuthType.TOKEN
+
+    def test_with_env_vars_jwt_token_without_role_raises(self):
+        with patch.dict(os.environ, {"VAULT_JWT_TOKEN": "env-jwt"}, clear=True):
+            with pytest.raises(ValueError, match="VAULT_ROLE must be set when VAULT_JWT_TOKEN is set"):
+                HashicorpVaultCredentialsProvider().with_env_vars()
+
+    def test_with_env_vars_role_without_jwt_token_raises(self):
+        with patch.dict(os.environ, {"VAULT_ROLE": "pipeline"}, clear=True):
+            with pytest.raises(ValueError, match="VAULT_JWT_TOKEN must be set when VAULT_ROLE is set"):
+                HashicorpVaultCredentialsProvider().with_env_vars()
+
     def test_with_env_vars_missing_raises(self):
         with patch.dict(os.environ, {}, clear=True):
             with pytest.raises(ValueError, match="Could not find required environment variables"):
@@ -355,6 +404,69 @@ class TestHashicorpVaultCredentialsProvider:
     def test_get_credentials_without_init_raises(self):
         with pytest.raises(ValueError, match="Need to initialize"):
             HashicorpVaultCredentialsProvider().get_credentials()
+
+
+class TestOpenBaoCredentialsProvider:
+    def test_with_jwt(self):
+        prov = OpenBaoCredentialsProvider().with_jwt(jwt="s.jwt", role="pipeline")
+        creds = prov.get_credentials()
+        assert creds.jwt == "s.jwt"
+        assert creds.role == "pipeline"
+        assert prov._auth_type == OpenBaoCredentialsProvider.AuthType.JWT
+
+    def test_with_jwt_requires_both_values(self):
+        with pytest.raises(ValueError, match="mandatory attributes"):
+            OpenBaoCredentialsProvider().with_jwt(jwt="s.jwt", role=None)
+
+    def test_with_env_vars_jwt(self):
+        with patch.dict(os.environ, {"BAO_JWT_TOKEN": "env-jwt", "BAO_ROLE": "pipeline"}, clear=True):
+            prov = OpenBaoCredentialsProvider().with_env_vars()
+            creds = prov.get_credentials()
+            assert creds.jwt == "env-jwt"
+            assert creds.role == "pipeline"
+            assert prov._auth_type == OpenBaoCredentialsProvider.AuthType.JWT
+
+    def test_with_env_vars_jwt_token_from_file(self, tmp_path):
+        jwt_file = tmp_path / "jwt"
+        jwt_file.write_text("file-jwt\n", encoding="utf-8")
+        env = {"BAO_JWT_TOKEN_FILE": str(jwt_file), "BAO_ROLE": "pipeline"}
+        with patch.dict(os.environ, env, clear=True):
+            creds = OpenBaoCredentialsProvider().with_env_vars().get_credentials()
+        assert creds.jwt == "file-jwt"
+        assert creds.role == "pipeline"
+
+    def test_with_env_vars_token_takes_precedence_over_jwt(self):
+        env = {"BAO_TOKEN": "env-token", "BAO_JWT_TOKEN": "env-jwt", "BAO_ROLE": "pipeline"}
+        with patch.dict(os.environ, env, clear=True):
+            prov = OpenBaoCredentialsProvider().with_env_vars()
+            assert prov.token == "env-token"
+            assert prov._auth_type == OpenBaoCredentialsProvider.AuthType.TOKEN
+
+    def test_with_env_vars_jwt_token_without_role_raises(self):
+        with patch.dict(os.environ, {"BAO_JWT_TOKEN": "env-jwt"}, clear=True):
+            with pytest.raises(ValueError, match="BAO_ROLE must be set when BAO_JWT_TOKEN is set"):
+                OpenBaoCredentialsProvider().with_env_vars()
+
+    def test_with_env_vars_role_without_jwt_token_raises(self):
+        with patch.dict(os.environ, {"BAO_ROLE": "pipeline"}, clear=True):
+            with pytest.raises(ValueError, match="BAO_JWT_TOKEN must be set when BAO_ROLE is set"):
+                OpenBaoCredentialsProvider().with_env_vars()
+
+    def test_with_env_vars_prefix(self):
+        env = {"SECOND_STORE_BAO_JWT_TOKEN": "env-jwt", "SECOND_STORE_BAO_ROLE": "pipeline"}
+        with patch.dict(os.environ, env, clear=True):
+            creds = OpenBaoCredentialsProvider().with_env_vars(prefix="SECOND_STORE_").get_credentials()
+        assert creds.jwt == "env-jwt"
+        assert creds.role == "pipeline"
+
+    def test_with_env_vars_missing_raises(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with pytest.raises(ValueError, match="Could not find required environment variables"):
+                OpenBaoCredentialsProvider().with_env_vars()
+
+    def test_get_credentials_without_init_raises(self):
+        with pytest.raises(ValueError, match="Need to initialize"):
+            OpenBaoCredentialsProvider().get_credentials()
 
 
 class TestMultiStoreProvider:
@@ -410,6 +522,20 @@ class TestMultiStoreProvider:
         assert p.read_secret("ref+vault://path1?secret_store_id=store1") == "val1"
         assert p.read_secret("ref+vault://path2?secret_store_id=store2") == "val2"
         assert p._build_provider.call_count == 2
+
+    def test_build_provider_openbao_jwt_env_vars(self, mock_hvac_client):
+        env = {"BAO_ADDR": "http://openbao", "BAO_JWT_TOKEN": "env-jwt", "BAO_ROLE": "pipeline"}
+        with patch.dict(os.environ, env, clear=True), patch("hvac.Client", return_value=mock_hvac_client):
+            provider = MultiStoreProvider().with_provider("ref+openbao://secret/path")
+        assert isinstance(provider, OpenBaoProvider)
+        mock_hvac_client.auth.jwt.jwt_login.assert_called_once_with(role="pipeline", jwt="env-jwt")
+
+    def test_build_provider_vault_jwt_env_vars(self, mock_hvac_client):
+        env = {"VAULT_ADDR": "http://vault", "VAULT_JWT_TOKEN": "env-jwt", "VAULT_ROLE": "pipeline"}
+        with patch.dict(os.environ, env, clear=True), patch("hvac.Client", return_value=mock_hvac_client):
+            provider = MultiStoreProvider().with_provider("ref+vault://secret/path")
+        assert isinstance(provider, HashicorpVaultProvider)
+        mock_hvac_client.auth.jwt.jwt_login.assert_called_once_with(role="pipeline", jwt="env-jwt")
 
 
 class TestParseUri:

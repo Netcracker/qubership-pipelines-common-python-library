@@ -32,6 +32,21 @@ secret_manager = SecretManager(
 )
 ```
 
+To authenticate with JWT, pass the JWT and the role name to `with_jwt`. The provider logs in to the default `jwt` auth
+method and uses the returned client token:
+
+```python
+from qubership_pipelines_common_library.v2.secret_manager.providers.openbao import OpenBaoProvider
+from qubership_pipelines_common_library.v2.artifacts_finder.auth.openbao_credentials import OpenBaoCredentialsProvider
+
+secret_manager = SecretManager(
+    secret_provider=OpenBaoProvider(
+        url="https://bao.example.com",
+        credentials=OpenBaoCredentialsProvider().with_jwt(jwt="<jwt>", role="pipeline").get_credentials(),
+    )
+)
+```
+
 ---
 
 ## MultiStoreProvider — Environment-Variable Flow
@@ -74,25 +89,28 @@ sm.read_secret("vals://vault+myapp/config?secret_store_id=SECOND_STORE#/db/host"
 
 ### HashiCorp Vault
 
-| Variable                            | Required | Description                                  |
-|-------------------------------------|----------|----------------------------------------------|
-| `VAULT_ADDR`                        | **Yes**  | Vault server URL                             |
-| `VAULT_NAMESPACE`                   | No       | Vault namespace (for HCP / Enterprise)       |
-| `VAULT_TOKEN`                       | One of   | Vault token (takes precedence over userpass) |
-| `VAULT_USERNAME` + `VAULT_PASSWORD` | One of   | Userpass auth pair                           |
+| Variable                            | Required | Description                                          |
+|-------------------------------------|----------|------------------------------------------------------|
+| `VAULT_ADDR`                        | **Yes**  | Vault server URL                                     |
+| `VAULT_NAMESPACE`                   | No       | Vault namespace (for HCP / Enterprise)               |
+| `VAULT_TOKEN`                       | One of   | Vault token (takes precedence over JWT and userpass) |
+| `VAULT_JWT_TOKEN` + `VAULT_ROLE`    | One of   | JWT auth credentials                                 |
+| `VAULT_USERNAME` + `VAULT_PASSWORD` | One of   | Userpass auth pair                                   |
 
-`VAULT_PASSWORD` supports file-based resolution: set `VAULT_PASSWORD_FILE=/path` to read the password from a file, or `VAULT_PASSWORD_ENV=OTHER_VAR` to proxy through another env var.
+`VAULT_PASSWORD` and `VAULT_JWT_TOKEN` support file and env-var indirection: set `<NAME>_FILE=/path` to read the value
+from a file, or `<NAME>_ENV=OTHER_VAR` to read it from another environment variable.
 
 ### OpenBao
 
-| Variable                        | Required | Description                                    |
-|---------------------------------|----------|------------------------------------------------|
-| `BAO_ADDR`                      | **Yes**  | OpenBao server URL                             |
-| `BAO_NAMESPACE`                 | No       | OpenBao namespace                              |
-| `BAO_TOKEN`                     | One of   | OpenBao token (takes precedence over userpass) |
-| `BAO_USERNAME` + `BAO_PASSWORD` | One of   | Userpass auth pair                             |
+| Variable                        | Required | Description                                            |
+|---------------------------------|----------|--------------------------------------------------------|
+| `BAO_ADDR`                      | **Yes**  | OpenBao server URL                                     |
+| `BAO_NAMESPACE`                 | No       | OpenBao namespace                                      |
+| `BAO_TOKEN`                     | One of   | OpenBao token (takes precedence over JWT and userpass) |
+| `BAO_JWT_TOKEN` + `BAO_ROLE`    | One of   | JWT auth credentials                                   |
+| `BAO_USERNAME` + `BAO_PASSWORD` | One of   | Userpass auth pair                                     |
 
-`BAO_PASSWORD` supports the same file/env-indirection resolution as `VAULT_PASSWORD`.
+`BAO_PASSWORD` and `BAO_JWT_TOKEN` support the same file and env-var indirection as `VAULT_PASSWORD`.
 
 ### AWS Secrets Manager
 

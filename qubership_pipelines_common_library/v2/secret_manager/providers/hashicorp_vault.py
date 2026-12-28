@@ -38,6 +38,10 @@ class HashicorpVaultProvider(SecretProvider):
     def _build_vault_client(address: str, namespace: str | None, verify: bool, credentials: Credentials) -> hvac.Client:
         if credentials.token:
             return hvac.Client(url=address, token=credentials.token, verify=verify, namespace=namespace)
+        if credentials.jwt:
+            client = hvac.Client(url=address, verify=verify, namespace=namespace)
+            client.auth.jwt.jwt_login(role=credentials.role, jwt=credentials.jwt)
+            return client
         if credentials.username:
             client = hvac.Client(url=address, verify=verify, namespace=namespace)
             client.auth.userpass.login(username=credentials.username, password=credentials.password)
