@@ -10,11 +10,14 @@ class OpenBaoCredentialsProvider(CloudCredentialsProvider):
     token: str = None
     username: str = None
     password: str = None
+    jwt: str = None
+    role: str = None
     _auth_type = None
 
     class AuthType(StrEnum):
         TOKEN = 'TOKEN'
         USERPASS = 'USERPASS'
+        JWT = 'JWT'
 
     def with_token(self, token: str):
         self.token = token
@@ -29,17 +32,41 @@ class OpenBaoCredentialsProvider(CloudCredentialsProvider):
         self._auth_type = self.AuthType.USERPASS
         return self
 
+    def with_jwt(self, jwt: str, role: str):
+        self.jwt = jwt
+        self.role = role
+        self.validate_mandatory_attrs(["jwt", "role"])
+        self._auth_type = self.AuthType.JWT
+        return self
+
     def with_env_vars(self, prefix: str = ""):
         if token := os.getenv(f"{prefix}BAO_TOKEN"):
             self.token = token
             self._auth_type = self.AuthType.TOKEN
-        elif username := os.getenv(f"{prefix}BAO_USERNAME"):
+            return self
+
+        jwt_token = EnvVarUtils.get_from_env_or_file(f"{prefix}BAO_JWT_TOKEN")
+        role = os.getenv(f"{prefix}BAO_ROLE")
+        if jwt_token or role:
+            if not jwt_token:
+                raise ValueError(f"{prefix}BAO_JWT_TOKEN must be set when {prefix}BAO_ROLE is set")
+            if not role:
+                raise ValueError(f"{prefix}BAO_ROLE must be set when {prefix}BAO_JWT_TOKEN is set")
+            self.jwt = jwt_token
+            self.role = role
+            self._auth_type = self.AuthType.JWT
+            return self
+
+        if username := os.getenv(f"{prefix}BAO_USERNAME"):
             self.username = username
             self.password = EnvVarUtils.get_from_env_or_file(f"{prefix}BAO_PASSWORD")
             self._auth_type = self.AuthType.USERPASS
-        else:
-            raise ValueError(f"Could not find required environment variables ({prefix}BAO_TOKEN or {prefix}BAO_USERNAME)")
-        return self
+            return self
+
+        raise ValueError(
+            f"Could not find required environment variables ({prefix}BAO_TOKEN, "
+            f"{prefix}BAO_JWT_TOKEN with {prefix}BAO_ROLE, or {prefix}BAO_USERNAME)"
+        )
 
     def get_credentials(self) -> Credentials:
         if self._auth_type is None:
@@ -48,4 +75,6 @@ class OpenBaoCredentialsProvider(CloudCredentialsProvider):
             token=self.token,
             username=self.username,
             password=self.password,
+            jwt=self.jwt,
+            role=self.role,
         )
